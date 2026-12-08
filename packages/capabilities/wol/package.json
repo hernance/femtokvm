@@ -1,0 +1,14 @@
+{
+  "id": "capability.wol",
+  "kind": "capability",
+  "title": "Wake-on-LAN control plane",
+  "description": "Unauthenticated HTTP endpoint (VPN/management-LAN is the trust boundary) that sends bounded Wake-on-LAN bursts on the local LAN.",
+  "symbol": "FEMTOK_CAP_WOL",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "flash_estimate_bytes": 36000,
+  "littlefs_estimate_bytes": 0,
+  "requires": ["core.local-logs", "capability.wifi"],
+  "conflicts": ["capability.lan-rescue"]
+}

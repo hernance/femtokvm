@@ -1,0 +1,206 @@
+{
+  "schema": "femtokvm.run-report/0.1",
+  "device_label": "vostro-14-5480-bench-01",
+  "fw_version": "0.1.0",
+  "mode": "discovery",
+  "bios_version": "vostro-14-5480-bios-A04",
+  "reset_reason": "POWERON",
+  "device_boot_id": 29,
+  "device_uptime_at_enum_ms": 712,
+  "run_id": 419,
+  "events": [
+    [
+      0,
+      "ENUM"
+    ],
+    [
+      0,
+      "RADIO_QUIESCE"
+    ],
+    [
+      200,
+      "KEY_F1"
+    ],
+    [
+      400,
+      "KEY_F1"
+    ],
+    [
+      600,
+      "KEY_F1"
+    ],
+    [
+      800,
+      "KEY_F1"
+    ],
+    [
+      1000,
+      "KEY_F1"
+    ],
+    [
+      1200,
+      "KEY_F1"
+    ],
+    [
+      1400,
+      "KEY_F1"
+    ],
+    [
+      1600,
+      "KEY_F1"
+    ],
+    [
+      1800,
+      "KEY_F1"
+    ],
+    [
+      2000,
+      "KEY_F1"
+    ],
+    [
+      2200,
+      "KEY_F1"
+    ],
+    [
+      2400,
+      "KEY_F1"
+    ],
+    [
+      2600,
+      "KEY_F1"
+    ],
+    [
+      2800,
+      "KEY_F1"
+    ],
+    [
+      3000,
+      "KEY_F1"
+    ],
+    [
+      3200,
+      "KEY_F1"
+    ],
+    [
+      3400,
+      "KEY_F1"
+    ],
+    [
+      3600,
+      "KEY_F1"
+    ],
+    [
+      3800,
+      "KEY_F1"
+    ],
+    [
+      4000,
+      "KEY_F1"
+    ],
+    [
+      4200,
+      "KEY_F1"
+    ],
+    [
+      4400,
+      "KEY_F1"
+    ],
+    [
+      4600,
+      "KEY_F1"
+    ],
+    [
+      4800,
+      "KEY_F1"
+    ],
+    [
+      5000,
+      "KEY_F1"
+    ],
+    [
+      5200,
+      "KEY_F1"
+    ],
+    [
+      5400,
+      "KEY_F1"
+    ],
+    [
+      5600,
+      "KEY_F1"
+    ],
+    [
+      5800,
+      "KEY_F1"
+    ],
+    [
+      6000,
+      "KEY_F1"
+    ],
+    [
+      6200,
+      "KEY_F1"
+    ],
+    [
+      6400,
+      "KEY_F1"
+    ],
+    [
+      6600,
+      "KEY_F1"
+    ],
+    [
+      6800,
+      "KEY_F1"
+    ],
+    [
+      7000,
+      "KEY_F1"
+    ],
+    [
+      7200,
+      "KEY_F1"
+    ],
+    [
+      7400,
+      "KEY_F1"
+    ],
+    [
+      7600,
+      "KEY_F1"
+    ],
+    [
+      7800,
+      "KEY_F1"
+    ],
+    [
+      8000,
+      "KEY_F1"
+    ],
+    [
+      8002,
+      "WINDOW_END"
+    ],
+    [
+      11003,
+      "SETTLE_END"
+    ]
+  ],
+  "led_final": {
+    "numlock": false,
+    "capslock": false,
+    "scrolllock": false
+  },
+  "wifi": {
+    "rssi_dbm": -46,
+    "disconnects": 0
+  },
+  "boot_succeeded": null,
+  "_capture": {
+    "received_at": "2026-06-07T19:51:25.256467+00:00",
+    "src_ip": "[redacted]",
+    "sink": "syslog.example.com:1514",
+    "board": "ESP32-S3 DevKitC-1 (dev)",
+    "note": "blind-HID substrate evidence; guardian inert (Tier 0)"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "vostro-14-5480",
+  "title": "Dell Vostro 14-5480",
+  "description": "F1 POST bypass recipe on the production S3-Zero.",
+  "board": "esp32-s3-zero",
+  "required": [
+    "core.keystroke-engine",
+    "core.local-logs"
+  ],
+  "recommended": [
+    "recipe.dell.vostro-14-5480.f1-skip"
+  ],
+  "development": [
+    "capability.dev-diagnostics"
+  ]
+}

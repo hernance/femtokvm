@@ -1,0 +1,14 @@
+{
+  "id": "capability.lan-rescue",
+  "kind": "capability",
+  "title": "LAN rescue over USB-CDC and TLS-PSK",
+  "description": "Composite CDC console bridge, local ARM gate, TLS-PSK endpoint and bootstrap portal.",
+  "symbol": "FEMTOK_CAP_LAN_RESCUE",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "flash_estimate_bytes": 180000,
+  "littlefs_estimate_bytes": 0,
+  "requires": ["core.local-logs", "capability.wifi"],
+  "conflicts": ["capability.wol"]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "capability.dev-diagnostics",
+  "kind": "capability",
+  "title": "Development diagnostics",
+  "description": "Verbose serial checkpoints for bench builds. Never selected by release templates.",
+  "symbol": "FEMTOK_DEV_DIAGNOSTICS",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "development_only": true,
+  "flash_estimate_bytes": 24000,
+  "littlefs_estimate_bytes": 0,
+  "requires": ["core.keystroke-engine"],
+  "conflicts": []
+}

@@ -1,0 +1,14 @@
+{
+  "id": "capability.syslog",
+  "kind": "capability",
+  "title": "Optional UDP syslog output",
+  "description": "Best-effort remote copy of run reports. Local logs remain authoritative.",
+  "symbol": "FEMTOK_CAP_SYSLOG",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "flash_estimate_bytes": 12000,
+  "littlefs_estimate_bytes": 0,
+  "requires": ["core.local-logs", "capability.wifi"],
+  "conflicts": []
+}

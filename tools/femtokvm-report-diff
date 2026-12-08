@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""
+femtokvm-report-diff  — compare two FemtoKVM run reports and highlight timing deltas.
+
+A run report is the JSON object the firmware writes per execution (schema
+`femtokvm.run-report/0.x`): metadata + an ordered `events` array where each event
+is `[t_ms, EV_NAME, *extra]`. This tool extracts the timing-relevant milestones
+from two reports and prints their deltas, so the operator can see how the F1
+window, enumeration timing, and weak-confirmation signals drifted between two
+cold boots (or two BIOS versions, two devices, two firmware builds).
+
+This is the calibration half of the loop: the firmware produces reports, this
+tool turns "two runs" into "what changed". It decides nothing about success —
+`boot_succeeded` stays the operator's call, exactly as in the firmware.
+
+Usage:
+  ./tools/femtokvm-report-diff A.json B.json
+  ./tools/femtokvm-report-diff --ndjson runs.log            # diff last two reports in an NDJSON log
+  ./tools/femtokvm-report-diff --ndjson runs.log --index 0 3  # diff the 1st and 4th
+  ./tools/femtokvm-report-diff A.json B.json --json         # machine-readable output
+
+Input accepted:
+  - a single JSON object (one report), or
+  - an NDJSON file (one report per line, as written by `femtokvm-syslog --out`);
+    with --ndjson the file is split into reports and --index selects which two.
+
+Exit status:
+  0  reports compared (regardless of how large the deltas are)
+  2  usage / input error (missing file, unparseable, <2 reports in an NDJSON log)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any
+
+# Milestones we extract from the events array, in the order they should appear.
+# Each milestone is the t_ms of the FIRST event of that type (ENUM is t=0 by
+# construction; KEY_F1/KEY_SENT first-press is the start of the injection window).
+FIRST_EVENT_MILESTONES = [
+    ("enum", "ENUM"),
+    ("radio_quiesce", "RADIO_QUIESCE"),
+    ("first_key_f1", "KEY_F1"),
+    ("first_key_sent", "KEY_SENT"),
+    ("window_end", "WINDOW_END"),
+    ("settle_end", "SETTLE_END"),
+    ("first_led_change", "LED_CHANGE"),
+    ("timeout", "TIMEOUT"),
+    ("no_enum", "NO_ENUM"),
+]
+
+
+def _event_name(ev: Any) -> str | None:
+    if isinstance(ev, list) and len(ev) >= 2:
+        return str(ev[1])
+    return None
+
+
+def _event_t(ev: Any) -> int | float | None:
+    if isinstance(ev, list) and len(ev) >= 1 and isinstance(ev[0], (int, float)) \
+            and not isinstance(ev[0], bool):
+        # Preserve the numeric value as-is. Firmware emits integer uint32 ms, but a
+        # hand-edited or externally-produced report may carry fractional ms — truncating
+        # with int() would erase sub-ms deltas, so keep int or float unchanged.
+        return ev[0]
+    return None
+
+
+def extract_metrics(report: dict) -> dict[str, Any]:
+    """Pull the timing-relevant scalars out of one report."""
+    events = report.get("events", [])
+    if not isinstance(events, list):
+        events = []
+
+    metrics: dict[str, Any] = {}
+
+    # First-occurrence timestamp per milestone event type.
+    for key, ev_name in FIRST_EVENT_MILESTONES:
+        t = next(
+            (_event_t(e) for e in events if _event_name(e) == ev_name and _event_t(e) is not None),
+            None,
+        )
+        metrics[key] = t
+
+    # Counts that matter for calibration.
+    metrics["f1_press_count"] = sum(1 for e in events if _event_name(e) == "KEY_F1")
+    metrics["key_sent_count"] = sum(1 for e in events if _event_name(e) == "KEY_SENT")
+    metrics["led_change_count"] = sum(1 for e in events if _event_name(e) == "LED_CHANGE")
+    metrics["event_count"] = len(events)
+
+    # Derived: how long after enum did we start injecting, and how wide was the window.
+    enum_t = metrics.get("enum")
+    first_inject = metrics.get("first_key_f1")
+    if first_inject is None:
+        first_inject = metrics.get("first_key_sent")
+    if enum_t is not None and first_inject is not None:
+        metrics["enum_to_first_inject_ms"] = first_inject - enum_t
+    else:
+        metrics["enum_to_first_inject_ms"] = None
+
+    if first_inject is not None and metrics.get("window_end") is not None:
+        metrics["inject_window_ms"] = metrics["window_end"] - first_inject
+    else:
+        metrics["inject_window_ms"] = None
+
+    return metrics
+
+
+def extract_meta(report: dict) -> dict[str, Any]:
+    wifi = report.get("wifi")
+    if not isinstance(wifi, dict):
+        wifi = {}
+    led_final = report.get("led_final")
+    if not isinstance(led_final, dict):
+        led_final = None
+    return {
+        "device_label": report.get("device_label"),
+        "fw_version": report.get("fw_version"),
+        "bios_version": report.get("bios_version"),
+        "reset_reason": report.get("reset_reason"),
+        "run_id": report.get("run_id"),
+        "device_boot_id": report.get("device_boot_id"),
+        "f1_enabled": report.get("f1_enabled"),
+        "truncated": report.get("truncated", False),
+        "boot_succeeded": report.get("boot_succeeded"),
+        "wifi_rssi_dbm": wifi.get("rssi_dbm"),
+        "wifi_disconnects": wifi.get("disconnects"),
+        "led_final": led_final,
+    }
+
+
+# Human-readable labels + whether a delta is a duration (ms) or a plain count.
+METRIC_LABELS = {
+    "enum": ("ENUM t", "ms"),
+    "radio_quiesce": ("RADIO_QUIESCE t", "ms"),
+    "first_key_f1": ("first KEY_F1 t", "ms"),
+    "first_key_sent": ("first KEY_SENT t", "ms"),
+    "window_end": ("WINDOW_END t", "ms"),
+    "settle_end": ("SETTLE_END t", "ms"),
+    "first_led_change": ("first LED_CHANGE t", "ms"),
+    "timeout": ("TIMEOUT t", "ms"),
+    "no_enum": ("NO_ENUM t", "ms"),
+    "enum_to_first_inject_ms": ("enum -> first inject", "ms"),
+    "inject_window_ms": ("inject window width", "ms"),
+    "f1_press_count": ("F1 presses", ""),
+    "key_sent_count": ("keys sent", ""),
+    "led_change_count": ("LED changes", ""),
+    "event_count": ("total events", ""),
+}
+
+# Order metrics are printed in.
+METRIC_ORDER = [
+    "enum",
+    "radio_quiesce",
+    "first_key_f1",
+    "first_key_sent",
+    "enum_to_first_inject_ms",
+    "inject_window_ms",
+    "window_end",
+    "settle_end",
+    "first_led_change",
+    "timeout",
+    "no_enum",
+    "f1_press_count",
+    "key_sent_count",
+    "led_change_count",
+    "event_count",
+]
+
+
+def _fmt(v: Any) -> str:
+    return "—" if v is None else str(v)
+
+
+def _fmt_delta(a: Any, b: Any) -> str:
+    if a is None or b is None:
+        if a is None and b is None:
+            return "—"
+        return "n/a"  # present on one side only — not a numeric delta
+    d = b - a
+    sign = "+" if d > 0 else ""
+    return f"{sign}{d}"
+
+
+def diff_text(a_report: dict, b_report: dict) -> str:
+    a_meta, b_meta = extract_meta(a_report), extract_meta(b_report)
+    a_m, b_m = extract_metrics(a_report), extract_metrics(b_report)
+
+    out: list[str] = []
+    out.append("FemtoKVM run-report diff")
+    out.append("")
+
+    # Metadata side by side — surface anything that makes the comparison apples-to-oranges.
+    out.append(f"{'':<24} {'A':>16} {'B':>16}")
+    for key in ("device_label", "fw_version", "bios_version", "reset_reason",
+                "run_id", "device_boot_id", "f1_enabled", "truncated",
+                "boot_succeeded", "wifi_rssi_dbm", "wifi_disconnects"):
+        av, bv = a_meta.get(key), b_meta.get(key)
+        flag = "  <- differs" if av != bv else ""
+        out.append(f"{key:<24} {_fmt(av):>16} {_fmt(bv):>16}{flag}")
+
+    warnings: list[str] = []
+    if a_meta["device_label"] != b_meta["device_label"]:
+        warnings.append("different device_label — cross-device comparison")
+    if a_meta["bios_version"] != b_meta["bios_version"]:
+        warnings.append("different bios_version — BIOS behavior may differ")
+    if a_meta["fw_version"] != b_meta["fw_version"]:
+        warnings.append("different fw_version — firmware timing may differ")
+    if a_meta["truncated"] or b_meta["truncated"]:
+        warnings.append("a report is TRUNCATED — event counts/milestones may be incomplete")
+
+    out.append("")
+    out.append(f"{'metric':<24} {'A':>12} {'B':>12} {'delta':>10}")
+    out.append("-" * 60)
+    for key in METRIC_ORDER:
+        label, unit = METRIC_LABELS[key]
+        av, bv = a_m.get(key), b_m.get(key)
+        delta = _fmt_delta(av, bv)
+        unit_s = f" {unit}" if unit else ""
+        out.append(f"{label:<24} {_fmt(av):>12} {_fmt(bv):>12} {delta:>10}{unit_s}")
+
+    if warnings:
+        out.append("")
+        out.append("warnings:")
+        for w in warnings:
+            out.append(f"  ! {w}")
+
+    return "\n".join(out)
+
+
+def diff_json(a_report: dict, b_report: dict) -> dict:
+    a_m, b_m = extract_metrics(a_report), extract_metrics(b_report)
+    deltas: dict[str, Any] = {}
+    for key in METRIC_ORDER:
+        av, bv = a_m.get(key), b_m.get(key)
+        deltas[key] = (bv - av) if (av is not None and bv is not None) else None
+    return {
+        "schema": "femtokvm.report-diff/1",
+        "a": {"meta": extract_meta(a_report), "metrics": a_m},
+        "b": {"meta": extract_meta(b_report), "metrics": b_m},
+        "deltas": deltas,
+    }
+
+
+def load_single(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        obj = json.load(f)
+    if not isinstance(obj, dict):
+        raise ValueError(f"{path}: expected a JSON object, got {type(obj).__name__}")
+    return obj
+
+
+def load_ndjson(path: str) -> list[dict]:
+    # The femtokvm-syslog log is a MIXED stream: run reports, liveness beats, OTA events,
+    # and even non-JSON passthrough lines. We keep only run-report objects and skip anything
+    # else (including non-JSON lines) rather than aborting — a stray text line in an operator's
+    # capture log must not break a timing diff.
+    reports: list[dict] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # non-JSON passthrough line in a mixed capture log — skip
+            if isinstance(obj, dict) and str(obj.get("schema", "")).startswith(
+                "femtokvm.run-report/"
+            ):
+                reports.append(obj)
+    return reports
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Compare two FemtoKVM run reports and show timing deltas.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("paths", nargs="*", metavar="REPORT",
+                        help="two report JSON files, OR one NDJSON file with --ndjson")
+    parser.add_argument("--ndjson", action="store_true",
+                        help="treat the single input path as an NDJSON log of reports")
+    parser.add_argument("--index", nargs=2, type=int, metavar=("A", "B"),
+                        help="with --ndjson, 0-based indices of the two reports to diff "
+                             "(default: last two)")
+    parser.add_argument("--json", action="store_true",
+                        help="emit machine-readable JSON instead of a text table")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.ndjson:
+            if len(args.paths) != 1:
+                parser.error("--ndjson takes exactly one NDJSON file path")
+            reports = load_ndjson(args.paths[0])
+            if len(reports) < 2:
+                print(f"error: need >=2 run reports in {args.paths[0]}, found {len(reports)}",
+                      file=sys.stderr)
+                return 2
+            if args.index:
+                ia, ib = args.index
+                n = len(reports)
+                if not (0 <= ia < n and 0 <= ib < n):
+                    print(f"error: --index out of range (have {n} reports, "
+                          f"valid indices 0..{n - 1})", file=sys.stderr)
+                    return 2
+                a_report, b_report = reports[ia], reports[ib]
+            else:
+                a_report, b_report = reports[-2], reports[-1]
+        else:
+            if len(args.paths) != 2:
+                parser.error("provide exactly two report files (or use --ndjson with one log)")
+            a_report = load_single(args.paths[0])
+            b_report = load_single(args.paths[1])
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(diff_json(a_report, b_report), indent=2))
+    else:
+        print(diff_text(a_report, b_report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

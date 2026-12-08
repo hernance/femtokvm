@@ -1,0 +1,10 @@
+#!/bin/sh
+# Repo-versioned pre-push gate: runs `make ci` before every push.
+# Activate with `make install-hooks` (sets git config core.hooksPath=tools/hooks).
+# Intentional bypass: git push --no-verify. Agents must not bypass (AGENTS.md).
+set -e
+cd "$(git rev-parse --show-toplevel)"
+# Drain stdin (git pushes the ref list; we don't read it, but don't leave a broken pipe).
+cat >/dev/null
+echo "pre-push: running make ci (bypass with --no-verify)..."
+exec make ci

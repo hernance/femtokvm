@@ -1,0 +1,13 @@
+{
+  "schema": "femtokvm.project/v1",
+  "platform": "../femtokvm",
+  "platform_ref": "git:REPLACE_WITH_PLATFORM_COMMIT",
+  "catalogs": [
+    {
+      "id": "official",
+      "path": "../femtokvm/packages/recipes/official",
+      "trust": "official"
+    }
+  ],
+  "instances_path": "instances"
+}

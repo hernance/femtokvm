@@ -1,0 +1,16 @@
+{
+  "id": "recipe.generic.hid-wake",
+  "kind": "recipe",
+  "title": "Generic HID wake taps",
+  "description": "FemtoScript v0.1 recipe: SPACE then SHIFT after HID enum. Inert wake, not F1.",
+  "symbol": "FEMTOK_RECIPE_GENERIC_HID_WAKE",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "runtime": "femtoscript-v0.1",
+  "files": ["hid-wake.femto"],
+  "flash_estimate_bytes": 0,
+  "littlefs_estimate_bytes": 256,
+  "requires": ["core.keystroke-engine"],
+  "conflicts": []
+}

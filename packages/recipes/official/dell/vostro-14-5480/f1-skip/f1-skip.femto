@@ -1,0 +1,53 @@
+REM FEMTOK_META_BEGIN
+REM id: recipe.dell.vostro-14-5480.f1-skip
+REM target: Dell Vostro 14-5480
+REM operation: Bypass F1 POST error prompt
+REM runtime: builtin-f1-v1
+REM tested_on: Dell Vostro 14-5480, BIOS A04
+REM FEMTOK_META_END
+
+WAIT_FOR_HID_ENUM 120000
+REPORT_EVENT hid_ready
+DELAY 200
+DEFAULT_DELAY 200
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+F1
+REPORT_EVENT f1_spam_end

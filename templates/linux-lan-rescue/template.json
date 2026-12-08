@@ -1,0 +1,15 @@
+{
+  "id": "linux-lan-rescue",
+  "title": "Linux LAN rescue",
+  "description": "Interactive CDC/TLS rescue with no automatic HID recipe selected.",
+  "board": "esp32-s3-zero",
+  "required": [
+    "core.keystroke-engine",
+    "core.local-logs",
+    "capability.lan-rescue"
+  ],
+  "recommended": [],
+  "development": [
+    "capability.dev-diagnostics"
+  ]
+}

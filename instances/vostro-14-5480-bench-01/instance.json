@@ -1,0 +1,11 @@
+{
+  "schema": "femtokvm.instance/v1",
+  "id": "vostro-14-5480-bench-01",
+  "template": "vostro-14-5480",
+  "board": "esp32-s3-zero",
+  "build_mode": "release",
+  "runtime": "builtin-f1-v1",
+  "application_slot_bytes": 1572864,
+  "littlefs_bytes": 917504,
+  "minimum_flash_headroom_bytes": 65536
+}

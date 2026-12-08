@@ -1,0 +1,13 @@
+REM FEMTOK_META_BEGIN
+REM id: recipe.generic.hid-wake
+REM target: any USB-HID host that wakes on key activity
+REM operation: tap SPACE then SHIFT (inert wake, no F1)
+REM runtime: femtoscript-v0.1
+REM FEMTOK_META_END
+
+WAIT_FOR_HID_ENUM 120000
+REPORT_EVENT hid_ready
+DEFAULT_DELAY 50
+SPACE
+SHIFT
+REPORT_EVENT wake_taps_end

@@ -1,0 +1,10 @@
+# Dell Vostro 14-5480 F1 bypass profile
+
+# Draft profile: timing not yet calibrated.
+# Intended for the bench target validated on 2026-06-07.
+
+device_label = "vostro-14-5480-bench-01"
+bios_version = "vostro-14-5480-bios-A04"
+action = "inject_f1"
+window = "post-enum"
+retries = 40

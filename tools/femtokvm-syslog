@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+femtokvm-syslog  — UDP syslog receiver for FemtoKVM run reports.
+
+Run this on any machine the ESP can reach over UDP, then set
+syslog_host in config.json to that machine's IP.
+
+Usage:
+  ./tools/femtokvm-syslog [--port PORT] [--bind ADDR] [--out FILE]
+
+  --port PORT   UDP port to listen on (default: 1514)
+  --bind ADDR   interface to bind (default: 0.0.0.0)
+  --out  FILE   append raw NDJSON to FILE (one line per datagram)
+
+Each UDP datagram is one syslog message. Run reports are
+pretty-printed; unrecognised messages are shown as-is.
+
+Fallback one-liners (no pretty-print, datagram boundaries preserved):
+
+  # Python one-liner — portable, no deps:
+  python3 -c "
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('', 1514))
+while True:
+    d, a = s.recvfrom(65535)
+    sys.stdout.buffer.write(d + b'\\n')
+    sys.stdout.flush()
+"
+
+  # socat — if installed (brew install socat / apt install socat):
+  socat -u UDP-RECV:1514 STDOUT
+
+  # ncat (nmap variant, macOS: brew install nmap; Linux: nmap package):
+  ncat -u -l 1514 -k
+
+  # BSD nc (macOS built-in) — exits after first datagram:
+  while true; do nc -u -l 1514; done
+
+  WARNING: nc/ncat do NOT preserve UDP message boundaries — back-to-back
+  datagrams (e.g. a run report immediately followed by a liveness beat, or
+  two reports in quick succession) can be fused into one read, corrupting the
+  NDJSON. Use socat or the Python script instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import sys
+from datetime import datetime
+
+SYSLOG_PREFIX = "<134>femtokvm: "
+# Match any minor version of the run-report schema (firmware is on 0.2; the
+# pretty-printer reads only fields common to the 0.x line, so accept the whole
+# family rather than pinning one version and silently falling back to raw JSON).
+RUN_REPORT_SCHEMA_PREFIX = "femtokvm.run-report/"
+
+
+def strip_prefix(data: bytes) -> str:
+    text = data.decode("utf-8", errors="replace").rstrip("\n\r")
+    if text.startswith(SYSLOG_PREFIX):
+        return text[len(SYSLOG_PREFIX):]
+    # Generic syslog: strip <PRI> if present
+    if text.startswith("<") and ">" in text[:6]:
+        return text[text.index(">") + 1:]
+    return text
+
+
+def format_run_report(obj: dict) -> str:
+    lines = []
+    lines.append(f"  schema      {obj.get('schema', '?')}")
+    lines.append(f"  device      {obj.get('device_label', '?')}")
+    lines.append(f"  fw          {obj.get('fw_version', '?')}")
+    lines.append(f"  bios        {obj.get('bios_version', '?')}")
+    lines.append(f"  run_id      {obj.get('run_id', '?')}  boot_id={obj.get('device_boot_id', '?')}")
+    lines.append(f"  reset       {obj.get('reset_reason', '?')}")
+    lines.append(f"  boot_ok     {obj.get('boot_succeeded')}")
+    wifi = obj.get("wifi", {})
+    if wifi:
+        lines.append(f"  wifi        rssi={wifi.get('rssi_dbm','?')} dBm  disconnects={wifi.get('disconnects','?')}")
+    events = obj.get("events", [])
+    lines.append(f"  events ({len(events)}):")
+    for e in events:
+        if isinstance(e, list) and len(e) >= 2:
+            t_ms, ev = e[0], e[1]
+            extra = "  " + "  ".join(str(x) for x in e[2:]) if len(e) > 2 else ""
+            lines.append(f"    {t_ms:>8} ms  {ev}{extra}")
+        else:
+            lines.append(f"    {e}")
+    led = obj.get("led_final", {})
+    if led:
+        lines.append(f"  led_final   num={led.get('numlock')}  caps={led.get('capslock')}  scroll={led.get('scrolllock')}")
+    return "\n".join(lines)
+
+
+def handle(data: bytes, addr: tuple[str, int], out_file) -> None:
+    ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    src = f"{addr[0]}:{addr[1]}"
+    body = strip_prefix(data)
+
+    try:
+        obj = json.loads(body)
+    except json.JSONDecodeError:
+        print(f"[{ts}] {src}  {body}")
+        if out_file:
+            out_file.write(body + "\n")
+            out_file.flush()
+        return
+
+    schema = obj.get("schema", "") if isinstance(obj, dict) else ""
+    if isinstance(schema, str) and schema.startswith(RUN_REPORT_SCHEMA_PREFIX):
+        run_id = obj.get("run_id", "?")
+        label = obj.get("device_label", "?")
+        print(f"[{ts}] {src}  RUN REPORT  {label}  run_id={run_id}")
+        print(format_run_report(obj))
+    else:
+        print(f"[{ts}] {src}  JSON  {json.dumps(obj, separators=(',', ':'))}")
+
+    if out_file:
+        out_file.write(json.dumps(obj, separators=(",", ":")) + "\n")
+        out_file.flush()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="FemtoKVM UDP syslog receiver",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--port", type=int, default=1514, metavar="PORT")
+    parser.add_argument("--bind", default="0.0.0.0", metavar="ADDR")
+    parser.add_argument("--out", metavar="FILE", help="append NDJSON to FILE")
+    args = parser.parse_args()
+
+    out_file = open(args.out, "a") if args.out else None  # noqa: SIM115
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((args.bind, args.port))
+
+    print(f"femtokvm-syslog listening on {args.bind}:{args.port}", file=sys.stderr)
+    if out_file:
+        print(f"  appending NDJSON to {args.out}", file=sys.stderr)
+    print("  Ctrl-C to stop\n", file=sys.stderr)
+
+    try:
+        while True:
+            data, addr = sock.recvfrom(65535)
+            handle(data, addr, out_file)
+    except KeyboardInterrupt:
+        print("\nstopped", file=sys.stderr)
+    finally:
+        sock.close()
+        if out_file:
+            out_file.close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

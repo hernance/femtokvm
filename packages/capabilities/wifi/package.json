@@ -1,0 +1,14 @@
+{
+  "id": "capability.wifi",
+  "kind": "capability",
+  "title": "WiFi station support",
+  "description": "WiFi station lifecycle used by network-facing capabilities.",
+  "symbol": "FEMTOK_CAP_WIFI",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "flash_estimate_bytes": 220000,
+  "littlefs_estimate_bytes": 0,
+  "requires": ["core.local-logs"],
+  "conflicts": []
+}

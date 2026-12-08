@@ -1,0 +1,15 @@
+{
+  "id": "wol",
+  "title": "Wake-on-LAN node",
+  "description": "Always-on ESP32-S3 WiFi node for waking one LAN host remotely.",
+  "board": "esp32-s3-zero",
+  "required": [
+    "core.keystroke-engine",
+    "core.local-logs",
+    "capability.wol"
+  ],
+  "recommended": [],
+  "development": [
+    "capability.dev-diagnostics"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "schema": "femtokvm.recipes-lock/v1",
+  "recipes": [
+    {
+      "id": "recipe.dell.vostro-14-5480.f1-skip",
+      "path": "packages/recipes/official/dell/vostro-14-5480/f1-skip/f1-skip.femto",
+      "sha256": "237825717c419a79916a918173196f63231a4cf3a655c93f8e0121fdbe5f9d12"
+    }
+  ]
+}

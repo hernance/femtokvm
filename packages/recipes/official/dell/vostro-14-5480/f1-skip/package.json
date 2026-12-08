@@ -1,0 +1,16 @@
+{
+  "id": "recipe.dell.vostro-14-5480.f1-skip",
+  "kind": "recipe",
+  "title": "Dell Vostro 14-5480 BIOS F1 skip",
+  "description": "Validated F1 replay recipe for the Vostro bench target.",
+  "symbol": "FEMTOK_RECIPE_DELL_VOSTRO_14_5480_F1_SKIP",
+  "trust": "official",
+  "default": false,
+  "mandatory": false,
+  "runtime": "builtin-f1-v1",
+  "files": ["f1-skip.femto"],
+  "flash_estimate_bytes": 0,
+  "littlefs_estimate_bytes": 512,
+  "requires": ["core.keystroke-engine"],
+  "conflicts": []
+}

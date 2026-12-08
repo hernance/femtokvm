@@ -1,0 +1,28 @@
+{
+  "schema": "femtokvm.boards/v1",
+  "boards": [
+    {
+      "id": "waveshare-esp32-s3-zero",
+      "matches_board": "esp32-s3-zero",
+      "led_gpio": 21,
+      "led_type": "ws2812",
+      "fingerprint": { "chip": "ESP32-S3", "flash_mb": 4, "psram_mb": 2 },
+      "notes": "Waveshare ESP32-S3-Zero (ESP32-S3FH4R2). Seeded from datasheet."
+    },
+    {
+      "id": "esp32-s3-devkitc-1-v1.0",
+      "matches_board": "esp32-s3-devkitc-1",
+      "led_gpio": 48,
+      "led_type": "ws2812",
+      "notes": "Original DevKitC-1 revision; RGB LED on GPIO48."
+    },
+    {
+      "id": "esp32-s3-devkitc-1-v1.1",
+      "matches_board": "esp32-s3-devkitc-1",
+      "led_gpio": 38,
+      "led_type": "ws2812",
+      "fingerprint": { "chip": "ESP32-S3", "flash_mb": 8, "psram_mb": 8 },
+      "notes": "v1.1 moved the RGB LED to GPIO38 (off the 1.8V PSRAM rail)."
+    }
+  ]
+}

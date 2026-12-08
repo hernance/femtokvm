@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Read the FemtoKVM build id + board MAC from a locally-connected S3 (USB descriptor).
+set -euo pipefail
+sysfs_root=${FEMTOKVM_SYSFS_ROOT:-/sys/bus/usb/devices}
+found=0
+found_espressif=0
+for d in "$sysfs_root"/*/; do
+    [ -r "${d}idVendor" ] || continue
+    [ "$(cat "${d}idVendor")" = "303a" ] || continue
+    found_espressif=1
+    product=$(cat "${d}product" 2>/dev/null || echo "?")
+    case "$product" in
+        "FemtoKVM "*) ;;
+        *) continue ;;
+    esac
+    serial=$(cat "${d}serial" 2>/dev/null || echo "?")
+    printf 'build=%s board=%s\n' "${product#FemtoKVM }" "$serial"
+    found=1
+done
+if [ "$found" != 1 ]; then
+    if [ "$found_espressif" = 1 ]; then
+        echo "femtokvm-build-id: Espressif S3 found, but the FemtoKVM application descriptor is not active; cold-power-cycle the device" >&2
+    else
+        echo "femtokvm-build-id: no FemtoKVM S3 device found" >&2
+    fi
+    exit 1
+fi

@@ -1,0 +1,40 @@
+# Claude Code local session state
+.claude/
+
+# macOS Finder metadata
+.DS_Store
+
+# PlatformIO build artifacts
+.pio/
+firmware/.pio/
+
+# Real device config carries WiFi PSK — never commit it
+firmware/data/config.json
+firmware/data/recipes/
+firmware/data/instance.json
+firmware/.generated/
+
+# Per-instance secrets are materialized outside Git.
+instances/*/secrets.json
+
+# Nested git worktrees (e.g. feat/* branches checked out inside the repo).
+# The worktree has its own branch/history; the main repo must not track its tree.
+/femtokvm-ota/
+.worktrees/
+
+# Operator projects (v0.2). Owned by their OWN nested git repo (e.g. my-femtokvm-project),
+# anchored so the platform repo never tracks operator instances and never descends
+# into the inner .git — same pattern as /femtokvm-ota/. Secrets stay out by
+# construction (project trees hold only declarative, secret-free data).
+/private/
+
+# Python host-tool caches
+__pycache__/
+*.pyc
+
+# Local deployment metadata
+deployment.json
+
+# Session work artifacts (audit prompts, diagnostics, camera pulls)
+# Includes tmp/camera-captures/ (JPG/RW2/MP4 from lab probes) — never commit media.
+/tmp/

@@ -1,0 +1,14 @@
+{
+  "id": "core.keystroke-engine",
+  "kind": "core",
+  "title": "Keystroke recipe engine",
+  "description": "Mandatory HID execution engine. builtin-f1-v1 remains the Vostro F1 path; femtoscript-v0.1 executes general .femto profiles from LittleFS.",
+  "symbol": "FEMTOK_CORE_KEYSTROKE_ENGINE",
+  "trust": "official",
+  "default": true,
+  "mandatory": true,
+  "flash_estimate_bytes": 0,
+  "littlefs_estimate_bytes": 0,
+  "requires": [],
+  "conflicts": []
+}

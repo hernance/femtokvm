@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# femtokvm-flash-zero — reliably flash a build onto the native-USB ESP32-S3-Zero.
+#
+# Why this exists: the Zero exposes ONLY the native USB-Serial/JTAG (no UART
+# bridge), so PlatformIO's `pio run -t upload` (--before default_reset) is
+# UNRELIABLE — its reset undoes download mode and the USB re-enumerates,
+# failing with "No serial data received". The only validated path is manual
+# download mode + `esptool --before no_reset` with explicit 4MB offsets.
+# See docs/RUNBOOK.md "Flashing as the femtokvm service user". This script
+# wraps that six-line incantation so it stops being hand-typed.
+#
+# It does NOT enter download mode for you (impossible on this board without the
+# BOOT/RESET dance) — it prompts you to do it, then flashes with no_reset.
+#
+# Usage:
+#   tools/femtokvm-flash-zero [--build-dir DIR] [--port PORT] [--yes] [--reset-only]
+#
+#   --build-dir DIR   PlatformIO build output dir holding bootloader.bin,
+#                     partitions.bin, firmware.bin, littlefs.bin
+#                     (default: firmware/.pio/build/esp32-s3-zero)
+#   --port PORT       serial port of the S3 in download mode (default: /dev/ttyACM0)
+#   --yes             skip the interactive "are you in download mode?" prompt
+#                     (only when you have ALREADY entered download mode)
+#   --reset-only      skip flashing; just issue the esptool watchdog_reset that
+#                     kicks the chip out of ROM into the app (the warm-reset quirk)
+#
+# Overridable via env: ESPTOOL (path to esptool.py or "python -m esptool"),
+#   PYTHON (interpreter), PIO_CORE_DIR (PlatformIO core dir for boot_app0.bin).
+
+set -euo pipefail
+
+readonly DEFAULT_BUILD_DIR='firmware/.pio/build/esp32-s3-zero'
+readonly DEFAULT_PORT='/dev/ttyACM0'
+# 4MB layout offsets, pinned by the esp32-s3-zero env's partitions-zero-4mb.csv (RUNBOOK).
+readonly OFF_BOOTLOADER='0x0'
+readonly OFF_PARTITIONS='0x8000'
+readonly OFF_BOOT_APP0='0xe000'
+readonly OFF_FIRMWARE='0x10000'
+readonly OFF_LITTLEFS='0x310000'
+
+build_dir=$DEFAULT_BUILD_DIR
+port=$DEFAULT_PORT
+assume_yes=0
+reset_only=0
+
+die() { printf 'femtokvm-flash-zero: %s\n' "$*" >&2; exit 1; }
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --build-dir) [[ $# -ge 2 ]] || die '--build-dir requires a path'; build_dir=$2; shift 2 ;;
+        --port)      [[ $# -ge 2 ]] || die '--port requires a path';      port=$2;      shift 2 ;;
+        --yes)       assume_yes=1; shift ;;
+        --reset-only) reset_only=1; shift ;;
+        -h|--help)   sed -n '2,30p' "$0"; exit 0 ;;
+        *)           die "unknown argument: $1" ;;
+    esac
+done
+
+# Resolve the Python interpreter and esptool entry point.
+PYTHON=${PYTHON:-python3}
+command -v "$PYTHON" >/dev/null || die "python interpreter not found: $PYTHON"
+
+resolve_esptool() {
+    if [[ -n ${ESPTOOL:-} ]]; then printf '%s' "$ESPTOOL"; return; fi
+    # Prefer the module if importable (works with pip-installed esptool/pio venv).
+    if "$PYTHON" -c 'import esptool' 2>/dev/null; then printf '%s -m esptool' "$PYTHON"; return; fi
+    # Fall back to the PlatformIO-packaged esptool.py.
+    local core=${PIO_CORE_DIR:-${PLATFORMIO_CORE_DIR:-$HOME/.platformio}}
+    local cand="$core/packages/tool-esptoolpy/esptool.py"
+    [[ -f $cand ]] && { printf '%s %s' "$PYTHON" "$cand"; return; }
+    die "esptool not found (set ESPTOOL=... or PIO_CORE_DIR=...; tried module + $cand)"
+}
+# shellcheck disable=SC2207
+ESPTOOL_CMD=($(resolve_esptool))
+
+[[ -e $port ]] || die "serial port not present: $port (is the S3 plugged in?)"
+
+if [[ $reset_only -eq 1 ]]; then
+    echo ">>> issuing watchdog_reset to kick the chip from ROM into the app..."
+    "${ESPTOOL_CMD[@]}" --chip esp32s3 --port "$port" \
+        --before no_reset --after watchdog_reset flash_id
+    echo ">>> done. Verify the app descriptor: lsusb -d 303a: -v | grep iProduct"
+    exit 0
+fi
+
+# Locate boot_app0.bin under the PlatformIO core (Arduino framework partitions).
+core=${PIO_CORE_DIR:-${PLATFORMIO_CORE_DIR:-$HOME/.platformio}}
+boot_app0="$core/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+[[ -f $boot_app0 ]] || boot_app0=$(find "$core" -name boot_app0.bin 2>/dev/null | head -1 || true)
+[[ -n $boot_app0 && -f $boot_app0 ]] || die "boot_app0.bin not found under $core (set PIO_CORE_DIR)"
+
+for f in bootloader.bin partitions.bin firmware.bin littlefs.bin; do
+    if [[ ! -f "$build_dir/$f" ]]; then
+        hint='did the build run? wrong --build-dir?'
+        # `make build-instance` (pio run) builds firmware.bin but NOT the
+        # filesystem image; littlefs.bin needs a separate `-t buildfs` pass.
+        [[ $f == littlefs.bin ]] && hint='run: pio run -e esp32-s3-zero -t buildfs (build-instance does not produce the filesystem image)'
+        die "missing $build_dir/$f ($hint)"
+    fi
+done
+
+cat <<EOF
+femtokvm-flash-zero
+  build-dir : $build_dir
+  port      : $port
+  esptool   : ${ESPTOOL_CMD[*]}
+  boot_app0 : $boot_app0
+EOF
+
+if [[ $assume_yes -eq 0 ]]; then
+    echo ">>> Put the S3-Zero in DOWNLOAD MODE now:"
+    echo "      hold BOOT, tap RESET (or replug the USB-C), release BOOT."
+    echo "    Then press Enter to flash."
+    read -r _
+fi
+
+"${ESPTOOL_CMD[@]}" --chip esp32s3 --port "$port" --baud 921600 \
+    --before no_reset --after hard_reset \
+    write_flash -z --flash_mode dio --flash_freq 80m --flash_size 4MB \
+    "$OFF_BOOTLOADER"  "$build_dir/bootloader.bin" \
+    "$OFF_PARTITIONS"  "$build_dir/partitions.bin" \
+    "$OFF_BOOT_APP0"   "$boot_app0" \
+    "$OFF_FIRMWARE"    "$build_dir/firmware.bin" \
+    "$OFF_LITTLEFS"    "$build_dir/littlefs.bin"
+
+cat <<'EOF'
+
+>>> flash complete. NOW COLD POWER-CYCLE the S3 (unplug/replug the USB-C).
+    The app's composite descriptor only takes the USB PHY on a clean boot;
+    after an esptool reset the host may still show the ROM device.
+    Verify:  lsusb -d 303a: -v | grep -E "iProduct|iSerial"
+      expect iProduct "FemtoKVM <id>", NOT "USB JTAG/serial debug unit".
+    If it still shows the ROM descriptor, run:  femtokvm-flash-zero --reset-only
+EOF

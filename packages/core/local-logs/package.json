@@ -1,0 +1,14 @@
+{
+  "id": "core.local-logs",
+  "kind": "core",
+  "title": "Local structured logs",
+  "description": "Mandatory durable run reports stored in LittleFS.",
+  "symbol": "FEMTOK_CORE_LOCAL_LOGS",
+  "trust": "official",
+  "default": true,
+  "mandatory": true,
+  "flash_estimate_bytes": 0,
+  "littlefs_estimate_bytes": 262144,
+  "requires": ["core.keystroke-engine"],
+  "conflicts": []
+}

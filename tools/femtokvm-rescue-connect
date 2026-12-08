@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly IDENTITY='femtokvm-rescue'
+readonly CIPHER='ECDHE-PSK-AES128-CBC-SHA256'
+
+die() {
+    printf 'femtokvm-rescue-connect: %s\n' "$*" >&2
+    exit 1
+}
+
+host=${1:-}
+port=${2:-2414}
+[[ -n $host ]] || die "usage: ${0##*/} HOST [PORT]"
+
+load_psk_file() {
+    local path=$1 file_mode file_uid value
+    [[ -f $path && ! -L $path && -r $path ]] ||
+        die 'FEMTOKVM_PSK_FILE must be a readable regular file, not a symlink'
+    if [[ $(uname -s) == Darwin ]]; then
+        file_mode=$(stat -f '%Lp' "$path")
+        file_uid=$(stat -f '%u' "$path")
+    else
+        file_mode=$(stat -c '%a' "$path")
+        file_uid=$(stat -c '%u' "$path")
+    fi
+    [[ $file_mode == 600 ]] || die 'FEMTOKVM_PSK_FILE must have mode 0600'
+    [[ $file_uid == "$EUID" ]] || die 'FEMTOKVM_PSK_FILE must be owned by the current user'
+    exec 4<"$path"
+    IFS= read -r value <&4 || die 'cannot read FEMTOKVM_PSK_FILE'
+    if IFS= read -r _ <&4; then
+        exec 4<&-
+        die 'FEMTOKVM_PSK_FILE must contain exactly one line'
+    fi
+    exec 4<&-
+    printf '%s\n' "$value"
+}
+
+psk=${FEMTOKVM_PSK_HEX:-}
+psk_file=${FEMTOKVM_PSK_FILE:-}
+[[ -z $psk || -z $psk_file ]] ||
+    die 'set only one of FEMTOKVM_PSK_HEX or FEMTOKVM_PSK_FILE'
+if [[ -n $psk_file ]]; then
+    psk=$(load_psk_file "$psk_file")
+fi
+[[ -n $psk ]] ||
+    die 'set FEMTOKVM_PSK_HEX (ephemeral per-arm PSK from install.sh) -- the persistent rescue.psk default is retired'
+[[ $psk =~ ^[[:xdigit:]]{64}$ ]] ||
+    die 'set FEMTOKVM_PSK_HEX or FEMTOKVM_PSK_FILE to a 32-byte hex key'
+
+# Bounded reachability check so an unreachable endpoint fails loud instead of letting
+# `openssl s_client` block silently. Prefer nc; fall back to timeout+bash /dev/tcp; if neither
+# exists, skip with a warning rather than hang.
+preflight() {
+    local h=$1 p=$2 secs=${3:-5}
+    # Bound the probe with a background-kill watchdog. nc/-w and timeout(1) are unreliable or
+    # absent across platforms (macOS BSD nc ignores -w for an ARP-failing LAN IP; macOS ships no
+    # timeout/gtimeout and bash 3.2), so do not trust them — kill the probe ourselves after `secs`.
+    (
+        if command -v nc >/dev/null 2>&1; then
+            exec nc -z "$h" "$p" >/dev/null 2>&1
+        else
+            exec 3<>"/dev/tcp/$h/$p"
+        fi
+    ) &
+    local probe=$!
+    ( sleep "$secs"; kill "$probe" 2>/dev/null ) &
+    local guard=$!
+    if wait "$probe" 2>/dev/null; then
+        kill "$guard" 2>/dev/null || true
+        wait "$guard" 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+if ! preflight "$host" "$port" 5; then
+    die "rescue endpoint ${host}:${port} unreachable -- check the IP, that WiFi is up, and that the arm window has not expired"
+fi
+
+restore_tty() {
+    if [[ -n ${TTY_WAS_SET:-} ]]; then
+        stty "$TTY_WAS_SET"
+    fi
+}
+
+if [[ -t 0 ]]; then
+    TTY_WAS_SET=$(stty -g)
+    trap restore_tty EXIT INT TERM HUP
+    # Raw passthrough: the remote pty (login/shell) controls echo — it shows the
+    # username, suppresses the password, and the shell echoes normally. Plain
+    # `stty -echo` (cooked) hid the username and left the post-login shell with no
+    # echo ("locked"); raw mode is what ssh/screen/minicom use for a serial console.
+    # Keep OPOST/ONLCR on so the remote's bare LF renders as CRLF (otherwise output
+    # stair-steps down the screen instead of returning to column 0).
+    stty raw -echo opost onlcr
+fi
+
+openssl s_client \
+    -quiet \
+    -tls1_2 \
+    -noservername \
+    -cipher "$CIPHER" \
+    -psk_identity "$IDENTITY" \
+    -psk "$psk" \
+    -connect "${host}:${port}"
+
+restore_tty

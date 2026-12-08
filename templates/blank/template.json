@@ -1,0 +1,12 @@
+{
+  "id": "blank",
+  "title": "Blank FemtoKVM",
+  "description": "Mandatory engine and local logs, with no installed recipes or optional capabilities.",
+  "board": "esp32-s3-zero",
+  "required": [
+    "core.keystroke-engine",
+    "core.local-logs"
+  ],
+  "recommended": [],
+  "development": []
+}

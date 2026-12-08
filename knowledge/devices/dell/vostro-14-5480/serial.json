@@ -1,0 +1,4 @@
+{
+  "confirmed": false,
+  "notes": "No native serial port on consumer Vostro. USB-serial dongle required. Parameters not yet discovered."
+}

@@ -1,0 +1,20 @@
+{
+  "wifi_ssid": "YOUR_WIFI",
+  "wifi_pass": "YOUR_PASS",
+  "syslog_host": "SYSLOG_RECEIVER_IP",
+  "syslog_port": 1514,
+  "liveness_interval_ms": 300000,
+  "device_label": "my-device",
+  "bios_version": "unknown",
+  "f1_enabled": false,
+  "f1_window_start_ms": 200,
+  "f1_window_end_ms": 8000,
+  "f1_interkey_ms": 200,
+  "settle_ms": 3000,
+  "enum_timeout_ms": 120000,
+  "wol_target_mac": "",
+  "wol_broadcast_ip": "255.255.255.255",
+  "wol_port": 9,
+  "wol_retries": 3,
+  "wol_interval_ms": 250
+}
