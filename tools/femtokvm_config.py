@@ -13,6 +13,12 @@ import sys
 from pathlib import Path
 
 
+if __package__:
+    from . import femtokvm_device as device
+else:
+    import femtokvm_device as device
+
+ACTIVE_PROJECT = None
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES_DIR = ROOT / "packages"
 TEMPLATES_DIR = ROOT / "templates"
@@ -161,7 +167,8 @@ def apply_project(project_dir: "str | os.PathLike | None") -> dict | None:
     increment only the official platform recipe catalog is honored, so a
     manifest that declares a community or private catalog is rejected.
     """
-    global INSTANCES_DIR, ACTIVE_PLATFORM_REF
+    global INSTANCES_DIR, ACTIVE_PLATFORM_REF, ACTIVE_PROJECT
+    ACTIVE_PROJECT = Path(project_dir).resolve() if project_dir else None
     if project_dir is None:
         INSTANCES_DIR = ROOT / "instances"
         ACTIVE_PLATFORM_REF = None
@@ -352,6 +359,11 @@ def validate(instance_id: str, check_artifact: bool = False) -> dict:
     }
 
     errors: list[str] = []
+    if type(instance.get("rescue_disk", False)) is not bool:
+        errors.append("rescue_disk must be boolean")
+    if instance.get("rescue_disk") and ("capability.lan-rescue" not in selected
+                                        or instance["board"] != "esp32-s3-zero"):
+        errors.append("rescue_disk requires LAN rescue on ESP32-S3 Zero")
     if instance.get("board") not in supported_build_boards():
         errors.append(f"unsupported board: {instance.get('board')}")
     for package_id, package in catalog.items():
@@ -532,10 +544,27 @@ def write_lock(instance_id: str) -> Path:
     return output
 
 
-def materialize(instance_id: str) -> Path:
-    summary = validate(instance_id)
+def device_config(instance_id: str) -> dict:
     instance, selected = selected_packages(instance_id)
-    output = GENERATED_DIR / instance_id / "data"
+    if ACTIVE_PROJECT is None or not instance.get("managed"):
+        raise ConfigError("Expected a managed instance in an operator project")
+    try:
+        data = device.read(instance_dir(instance_id) / "device.json")
+        return device.resolve(ACTIVE_PROJECT, instance, selected, data)
+    except (ValueError, OSError) as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def materialize(instance_id: str) -> Path:
+    validate(instance_id)
+    instance, selected = selected_packages(instance_id)
+    settings = device_config(instance_id) if instance.get("managed") else None
+    if settings is not None:
+        base = ACTIVE_PROJECT / "private" / "generated"
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    else:
+        base = GENERATED_DIR
+    output = base / instance_id / "data"
     if output.exists():
         shutil.rmtree(output)
     recipes_dir = output / "recipes"
@@ -551,10 +580,15 @@ def materialize(instance_id: str) -> Path:
     (output / "instance.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
-    config_source = FIRMWARE_DATA_DIR / "config.json"
-    if not config_source.is_file():
-        config_source = FIRMWARE_DATA_DIR / "config.example.json"
-    shutil.copyfile(config_source, output / "config.json")
+    if settings is not None:
+        with (output / "config.json").open("x", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(settings, f)
+    else:
+        config_source = FIRMWARE_DATA_DIR / "config.json"
+        if not config_source.is_file():
+            config_source = FIRMWARE_DATA_DIR / "config.example.json"
+        shutil.copyfile(config_source, output / "config.json")
     for package_id, package in selected.items():
         if package["kind"] != "recipe":
             continue
@@ -649,6 +683,8 @@ def cpp_defines(instance_id: str) -> list[str]:
     defines.append(
         f"FEMTOK_STATUS_LED_GPIO={status_led_gpio_default(instance['board'])}"
     )
+    if instance.get("rescue_disk"):
+        defines.append("FEMTOK_RESCUE_DISK=1")
     return sorted(defines)
 
 

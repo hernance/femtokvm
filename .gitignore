@@ -38,3 +38,6 @@ deployment.json
 # Session work artifacts (audit prompts, diagnostics, camera pulls)
 # Includes tmp/camera-captures/ (JPG/RW2/MP4 from lab probes) — never commit media.
 /tmp/
+
+# Standalone Linux rescue kit
+/dist/femtokvm-rescue.tar.gz

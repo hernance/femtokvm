@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Set up a FemtoKVM device from a solution or a previous installation."""
+
+import argparse
+import getpass
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import femtokvm_catalog as catalog
+import femtokvm_config as config
+import femtokvm_device as device
+import femtokvm_linux as linux
+import femtokvm_inventory as inventory
+
+SOLUTIONS = {
+    "rescue": ("Linux LAN rescue", "linux-lan-rescue", ()),
+    "wol": ("Wake a LAN computer", "wol", ()),
+    "observe": ("Observe USB events without sending keys", "blank", ("capability.syslog",)),
+    "vostro": ("Vostro 14-5480 F1 (warm/normal)", "vostro-14-5480", ()),
+    "hid-wake": ("Official SPACE + SHIFT recipe", "blank", ("recipe.generic.hid-wake",)),
+    "blank": ("Blank offline board", "blank", ()),
+}
+ZERO = "esp32-s3-zero"
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def ask(label, default=""):
+    choice = input(label + (f" [{default}]" if default else "") + ": ").strip()
+    return choice or default
+
+
+def choose(title, options):
+    for index, item in enumerate(options, 1):
+        print(f"  {index}. {item}")
+    choice = ask(title, "1")
+    if not choice.isdigit() or not 1 <= int(choice) <= len(options):
+        raise ValueError("Invalid selection")
+    return list(options)[int(choice) - 1]
+
+
+def open_project(root, create):
+    manifest = root / "femtokvm-project.json"
+    if create and not manifest.exists():
+        root.mkdir(parents=True, exist_ok=True)
+        save(manifest, {"schema": config.PROJECT_SCHEMA, "instances_path": "instances",
+                        "catalogs": [{"id": "official", "trust": "official"}]})
+    config.apply_project(root)
+    if create:
+        private = root / "private"
+        private.mkdir(mode=0o700, exist_ok=True)
+        if not (private / ".gitignore").exists():
+            (private / ".gitignore").write_text("*\n")
+        config.INSTANCES_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def add_network(root, alias, ssid, interactive):
+    target = root / "private" / "networks" / (device.name(alias) + ".json")
+    if target.exists():
+        raise ValueError(f"Network {alias} already exists")
+    if interactive:
+        ssid = ssid or ask("WiFi SSID")
+        password = getpass.getpass("WiFi password: ")
+    else:
+        if "FEMTOK_WIFI_PASS" not in os.environ:
+            raise ValueError("Set FEMTOK_WIFI_PASS for non-interactive network creation")
+        password = os.environ["FEMTOK_WIFI_PASS"]
+    save(target, {"wifi_ssid": ssid, "wifi_pass": password})
+    try:
+        device.network(root, alias)
+    except ValueError:
+        target.unlink()
+        raise
+    print(f"Saved network {alias}")
+
+
+def select_network(args, root, inherited):
+    if args.network:
+        return device.name(args.network)
+    if not args.interactive:
+        if inherited:
+            return inherited
+        raise ValueError("Select a saved network with --network")
+    choices = sorted(p.stem for p in (root / "private" / "networks").glob("*.json"))
+    if inherited in choices:
+        choices.remove(inherited)
+        choices.insert(0, inherited)
+    alias = choose("Network", choices + ["+ New network"]) if choices else "+ New network"
+    if alias == "+ New network":
+        alias = ask("Network name", "lab")
+        add_network(root, alias, None, True)
+    return alias
+
+
+def customize(path, extras):
+    values = config.parse_config(path / "packages.config")
+    catalog = config.load_catalog()
+    todo = list(extras)
+    while todo:
+        pkg = catalog[todo.pop()]
+        key = config.config_symbol(pkg)
+        if not values.get(key):
+            values[key] = True
+            todo.extend(pkg.get("requires", []))
+    (path / "packages.config").write_text("".join(
+        f"{k}=y\n" if v else f"# {k} is not set\n" for k, v in values.items()))
+
+
+def create(args, root):
+    source = args.source
+    solution = args.solution
+    if not solution and not source and args.interactive:
+        menu = {f"{value[0]} ({key})": key for key, value in SOLUTIONS.items()}
+        menu["Clone an installation"] = "clone"
+        solution = menu[choose("Solution", menu)]
+        if solution == "clone":
+            source = ask("Source instance")
+    if args.no_usb_kit and (source or solution != "rescue"):
+        raise ValueError("--no-usb-kit requires a new rescue instance")
+    if not source and solution not in SOLUTIONS:
+        raise ValueError("Choose a --solution or --from instance")
+    label = device.name(args.id or (ask("Device name") if args.interactive else ""))
+    dest = config.INSTANCES_DIR / label
+    if dest.exists():
+        raise ValueError(f"Device {label} already exists")
+    previous = {}
+    # Stage in the same filesystem. A failed wizard must not reserve the name.
+    instances = config.INSTANCES_DIR
+    with tempfile.TemporaryDirectory(dir=instances) as scratch:
+        try:
+            config.INSTANCES_DIR = Path(scratch)
+            if source:
+                origin = instances / device.name(source)
+                if not origin.exists():
+                    origin = config.ROOT / "instances" / source
+                instance = device.read(origin / "instance.json")
+                if instance.get("managed"):
+                    previous = device.read(origin / "device.json")
+                if args.board and args.board != instance["board"]:
+                    raise ValueError("Clones retain the board. Use new for another board")
+                path = Path(scratch) / label
+                path.mkdir()
+                for filename in ("packages.config", "recipes.lock"):
+                    shutil.copyfile(origin / filename, path / filename)
+                instance["id"] = label
+                solution = instance.get("solution", instance["template"])
+            else:
+                _, template, extras = SOLUTIONS[solution]
+                board = args.board
+                if not board and args.interactive:
+                    board = choose("Board", [ZERO, "esp32-s3-devkitc-1"])
+                path = config.init_instance(label, template, "release", board)
+                instance = device.read(path / "instance.json")
+                customize(path, extras)
+                if solution == "rescue" and instance["board"] == ZERO:
+                    instance["rescue_disk"] = not args.no_usb_kit
+                if solution == "hid-wake":
+                    instance["runtime"] = "femtoscript-v0.1"
+            if args.interactive and not args.syslog and solution != "blank":
+                args.syslog = ask("Syslog host (empty disables reporting)")
+            if args.syslog:
+                customize(path, ["capability.syslog"])
+            instance.update(managed=True, solution=solution)
+            save(path / "instance.json", instance)
+            if not source:
+                config.write_lock(label)
+            selected = config.validate(label)["selected"]
+            data = {"id": label, "enable_keys": args.enable_keys, "syslog": args.syslog or ""}
+            if "capability.wifi" in selected:
+                data["network"] = select_network(args, root, previous.get("network"))
+            elif args.network:
+                raise ValueError("This solution is offline. Omit --network or add --syslog")
+            if "capability.wol" in selected:
+                mac = args.mac or (ask("New destination MAC") if args.interactive else "")
+                if mac and mac.lower() == previous.get("mac", "").lower():
+                    raise ValueError("A clone needs a different destination MAC")
+                data.update(mac=mac, broadcast=args.broadcast or previous.get("broadcast"))
+            elif args.mac or args.broadcast:
+                raise ValueError("MAC and broadcast only apply to WoL")
+            if "capability.lan-rescue" in selected:
+                host = args.host or (ask("Linux SSH alias (optional)") if args.interactive else "")
+                if host:
+                    data["host"] = linux.hostname(host)
+            elif args.host:
+                raise ValueError("--host requires LAN rescue")
+            if args.ota_url:
+                data["ota_url"] = args.ota_url
+            save(path / "device.json", data)
+            config.device_config(label)
+            path.rename(dest)
+        finally:
+            config.INSTANCES_DIR = instances
+    print(f"Created {label} ({solution}, {instance['board']}) in {root}")
+    command = f"tools/femtokvm --project {shlex.quote(str(root))}"
+    print(f"Next: {command} deploy {label} --dry-run")
+    if args.interactive and ask("Build the USB images now without flashing? y/N", "n").lower() in ("y", "yes", "s", "si", "sí"):
+        import femtokvm_build
+        options = argparse.Namespace(action="deploy", dry_run=False, flash=False, port=None, image=None)
+        femtokvm_build.run(root, instance, options)
+
+
+def parser():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--project", type=Path, default=os.getenv("FEMTOK_PROJECT") or "~/.femtokvm")
+    cli.add_argument("--non-interactive", action="store_true")
+    commands = cli.add_subparsers(dest="action", required=True)
+    inventory.add_commands(commands)
+    package = commands.add_parser("package", help="build a standalone Linux rescue kit")
+    package.add_argument("--output", type=Path, default=Path("dist/femtokvm-rescue.tar.gz"))
+    install = commands.add_parser("install", help="preinstall the Linux kit via SSH without a board")
+    install.add_argument("hosts", nargs="+", metavar="HOST")
+    install.add_argument("--dry-run", action="store_true")
+    install.set_defaults(operation="install", yes=False)
+    network = commands.add_parser("network", help="save a WiFi network once")
+    network.add_argument("alias")
+    network.add_argument("--ssid")
+    new = commands.add_parser("new", help="create or clone a device")
+    new.add_argument("id", nargs="?")
+    group = new.add_mutually_exclusive_group()
+    group.add_argument("--solution", choices=SOLUTIONS)
+    group.add_argument("--from", dest="source", help="clone a project or platform instance")
+    new.add_argument("--board", choices=sorted(config.supported_build_boards()))
+    new.add_argument("--no-usb-kit", action="store_true", help="omit the read-only Linux rescue drive")
+    new.add_argument("--network")
+    new.add_argument("--host", help="Linux SSH alias, never inherited")
+    new.add_argument("--mac")
+    new.add_argument("--broadcast")
+    new.add_argument("--syslog")
+    new.add_argument("--enable-keys", action="store_true", help="opt into the official HID recipe")
+    new.add_argument("--ota-url", help="LAN manifest URL, requires private/keys/ID.key")
+    commands.add_parser("list", help="list operator instances")
+    commands.add_parser("init", help="initialize a private operator project")
+    backup = commands.add_parser("backup", help="copy managed records, releases and kit without private data")
+    backup.add_argument("destination", type=Path)
+    doctor = commands.add_parser("doctor", help="check local prerequisites, configurations and releases")
+    doctor.add_argument("--json", action="store_true")
+    images = commands.add_parser("images", help="list verified project and bundled releases")
+    images.add_argument("--build-id")
+    images.add_argument("--json", action="store_true")
+    ingest = commands.add_parser("import-image", help="copy a verified release into the project")
+    ingest.add_argument("path", type=Path)
+    restore = commands.add_parser("restore", help="prepare from a compatible release, without flashing")
+    restore.add_argument("id")
+    restore.add_argument("--release", help="exact release ID, required if several match")
+    restore.add_argument("--dry-run", action="store_true")
+    restore.set_defaults(port=None, flash=False)
+    rescue = commands.add_parser("rescue", help="manage the Linux side over SSH")
+    rescue.add_argument("id")
+    rescue.add_argument("operation", choices=["install", "verify", "status", "arm", "disarm"])
+    rescue.add_argument("--host", help="override the stored SSH alias")
+    rescue.add_argument("--yes", action="store_true", help="confirm ARM on a controlled LAN")
+    rescue.add_argument("--dry-run", action="store_true")
+    for action in ("check", "prepare", "deploy", "release", "ota"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("id")
+        if action in ("deploy", "ota"):
+            cmd.add_argument("--image", type=Path, required=action == "ota",
+                             help="verified release directory")
+        if action == "ota":
+            cmd.add_argument("--seq", type=int, required=True)
+            cmd.add_argument("--current", required=True, help="installed semver")
+        if action == "deploy":
+            cmd.add_argument("--dry-run", action="store_true", help="validate without building")
+            cmd.add_argument("--port", help="explicit USB port for writing")
+            cmd.add_argument("--flash", action="store_true", help="overwrite the device including LittleFS")
+    return cli
+
+
+def main():
+    os.umask(0o077)
+    args = parser().parse_args(["new"] if len(sys.argv) == 1 and sys.stdin.isatty() else None)
+    args.interactive = sys.stdin.isatty() and not args.non_interactive
+    root = args.project.expanduser().resolve()
+    if args.action == "package":
+        linux.package(args.output)
+        return
+    if args.action == "install":
+        failed = []
+        for host in dict.fromkeys(args.hosts):
+            print(f"=== {host} ===", flush=True)
+            try:
+                inventory.operate(root, args, host)
+            except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+                print(f"{host}: {exc}", file=sys.stderr)
+                failed.append(host)
+        if failed:
+            raise ValueError("Installation failed on " + ", ".join(failed))
+        return
+    if args.action == "doctor":
+        return catalog.doctor(root, args.json, inventory.view)
+    if args.action == "images":
+        return catalog.show(root, args)
+    if args.action == "list" and not (root / "femtokvm-project.json").exists():
+        print("No project. Run tools/femtokvm init")
+        return
+    open_project(root, args.action in ("init", "new", "network"))
+    if args.action in ("register", "inventory", "assign", "return", "status", "boards"):
+        return inventory.run(root, args)
+    if args.action == "restore":
+        hosts, _ = inventory.view(root)
+        row = hosts.get(inventory.host_id(args.id))
+        if row and row["instance"]:
+            if row["instance"] != args.id and (config.INSTANCES_DIR / args.id).exists():
+                raise ValueError("Ambiguous host and instance ID. Use the registered instance ID")
+            args.id = row["instance"]
+    if args.action == "init":
+        print("Operator project", root)
+        return
+    if args.action == "backup":
+        inventory.view(root)
+        return catalog.backup(root, args.destination)
+    if args.action == "import-image":
+        return catalog.import_image(root, args.path)
+    if args.action == "network":
+        add_network(root, args.alias, args.ssid, args.interactive)
+    elif args.action == "new":
+        create(args, root)
+    elif args.action == "list":
+        for path in sorted(config.INSTANCES_DIR.glob("*/instance.json")):
+            item = device.read(path)
+            print(item["id"], item.get("solution", item["template"]), item["board"])
+    else:
+        label = device.name(args.id)
+        info = config.validate(label)
+        _, instance = config.load_instance(label)
+        print(label, instance["board"], ", ".join(info["selected"]))
+        if instance.get("rescue_disk"):
+            print("Read-only USB kit: FEMTO")
+        if args.action != "rescue":
+            cfg = config.device_config(label)
+            print("HID keys:", "enabled" if cfg["f1_enabled"] else "disabled")
+        if args.action == "prepare":
+            print(config.materialize(label))
+        elif args.action == "rescue":
+            if "capability.lan-rescue" not in info["selected"]:
+                raise ValueError("This device has no LAN rescue capability")
+            host = args.host or device.read(config.instance_dir(label) / "device.json").get("host")
+            expected = None
+            if args.operation == "verify" and not args.dry_run:
+                expected = device.read(root / "private" / "builds" / label / "release.json")["build_id"]
+            inventory.operate(root, args, host, expected)
+        elif args.action == "restore":
+            catalog.restore(root, instance, args)
+        elif args.action in ("deploy", "release", "ota"):
+            import femtokvm_build
+            femtokvm_build.run(root, instance, args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("Cancelled")
+    except (config.ConfigError, ValueError, OSError, KeyError, subprocess.CalledProcessError, EOFError) as exc:
+        sys.exit(f"femtokvm: {exc}")

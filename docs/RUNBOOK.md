@@ -2,11 +2,9 @@
 
 Operational reference for the deployed device. For design rationale see `MANIFEST.md`/`ADR.md`.
 
-This runbook describes the current **v0.1 monorepo deployment** that was used
-for lab validation. In that model the operator copies a working tree derived
-from this repository to the target host and builds one of the in-repo
-instances there. It is intentionally documented as-is so the current setup
-remains reproducible even though a separate operator-project model is planned.
+For new installations, see the [operator workflow](OPERACION.md) and
+[local image catalog](../catalog/README.md). The topology and USB procedure
+below document the original Dell bench setup.
 
 ## Topology (as deployed 2026-06-07)
 
@@ -186,13 +184,18 @@ source SHA through `FEMTOK_PLATFORM_REF` for its no-git release tree. Keep a man
 than what was flashed. If the resolver can find none of these sources, it prints a build-time
 warning and bakes `unknown`.
 
-This is a provenance pointer, not a content hash or a lookup registry. The per-project ledger that
-maps a build ID to instance, recipe locks and build metadata remains pending.
+Look up candidates with `tools/femtokvm images --build-id SHA --json`. Compare the
+selection, recipe locks and hashes. Several variants may share a build ID. Use
+`tools/femtokvm status HOST --json` to inspect dated USB evidence and assignments.
+A build ID by itself cannot prove which unit is connected or who logged in.
 
 ## Arming the CDC console bridge
 
-ADR-018's console bridge is disabled by default. On a prepared Linux target, install
-`tools/femtokvm-console-arm` as a root-owned executable and run:
+ADR-018's console bridge is disabled by default. Use `tools/femtokvm install HOST...`
+from the operator machine before an outage. It only installs the helpers. Alternatively,
+extract the archive from `tools/femtokvm package` and run `sh femtokvm-install-rescue`
+as root. See the [operator guide](ALTA_EQUIPOS.md) for distro checks and VM USB ownership.
+On the prepared target use root, sudo or doas to run these commands as appropriate:
 
 ```bash
 sudo femtokvm-console-arm status
@@ -206,8 +209,16 @@ reduces exposure but does not make a hostile or uncontrolled network safe. Cance
 controlled environment if the network cannot be trusted. Non-interactive automation may pass
 `arm --yes` only when the operator has already accepted that risk; the notice is still printed.
 
-The helper resolves the native composite CDC through `/dev/serial/by-id`, sends the local ARM
-handshake, waits for the firmware ACK, and starts the matching `serial-getty@ttyACMx.service`.
+For a target without the helpers, new S3 Zero rescue builds expose a read-only FEMTO drive.
+With a free mount point, run `mount -r LABEL=FEMTO /mnt && sh /mnt/rescate` as root.
+Use `sh /mnt/rescate disarm` to close it, optionally `sh /mnt/install` to install the helpers,
+then `umount /mnt`. This path uses a runtime systemd drop-in under /run when applicable.
+On existing boards verify the drive is present first. Keep a separate kit for DevKitC.
+
+The helper matches ttyACM ports by USB vendor and product in sysfs, independent of
+interface order or udev symlinks. It sends the local ARM handshake and waits for an ACK.
+Alpine uses one BusyBox getty tracked by PID and process start time in /run.
+On systemd targets the helper starts the matching `serial-getty@ttyACMx.service`.
 Before starting that instance it installs an instance-specific systemd drop-in with `TTYReset=no`
 and a plain `agetty` configuration. This is required because systemd's defensive TTY reset emits
 cursor queries before a TLS client exists; delayed terminal-emulator replies otherwise enter the
@@ -296,3 +307,49 @@ run `disarm` then `arm`** — a bare `arm` during a live session cannot reach th
 bridge owns the CDC) and reports a "no reply" timeout; `disarm` cleanly ends the session first. A *separate*, deeper USB-CDC-descriptor stuck (the
 warm-vs-cold-boot quirk) can still require a cold power-cycle; that residual is out of scope for
 the socket-level fix.
+
+## Private OTA preparation for managed Linux rescue nodes
+
+Provision a unique key for this board under `$FEMTOK_PROJECT/private/keys/NAME.key`
+before the initial USB flash. Use the same operator project for all steps. For a new
+test node with a saved WiFi network, generate the key once. Never replace a deployed
+key without reprovisioning LittleFS.
+
+```sh
+export FEMTOK_PROJECT="$HOME/.femtokvm"
+mkdir -p "$FEMTOK_PROJECT/private/keys"
+(umask 077 && set -C && openssl rand -hex 24 > "$FEMTOK_PROJECT/private/keys/bench1.key") &&
+  tools/femtokvm --non-interactive new bench1 --solution rescue --network lab \
+    --host linux-bench --ota-url http://SERVER:8080/bench1/manifest.json
+```
+
+Replace SERVER with an operator-controlled LAN address. Flash by USB first to provision
+the board, key, URL and 60-second check interval. For older Zero boards also check the
+partition migration above. Reusing a firmware image never copies another device's key.
+
+For a **newer** clean release built with `tools/femtokvm release bench1`, set IMAGE to its
+directory. Supply the actual running version and a sequence above the highest ever signed for
+that device. The CLI can check only the sequences in this local staging directory.
+
+```sh
+tools/femtokvm ota bench1 --image "$IMAGE" --current 0.8.0 --seq 7
+```
+
+This stages `private/ota/bench1/7/{firmware.bin,manifest.json}` locally. It does not publish,
+arm, flash or establish acceptance. Keep the staging history. To test on the bench, serve
+only the two files under the configured path on the operator's LAN server. Make the binary
+available before the manifest. With an empty document root dedicated to this board, for
+example, copy the two files into its bench1 subdirectory and run
+`python3 -m http.server 8080 --bind SERVER --directory WEBROOT` in the foreground.
+Never serve the project directory. Stop the temporary server after testing.
+
+Use the local `sudo femtokvm-console-arm arm` or `tools/femtokvm rescue bench1 arm`
+on a prepared node. The helper starts the serial getty which holds DTR. This also opens
+the rescue window. A pending update can restart the board during that window. Do not
+run an interactive rescue at the same time. An existing node using the firmware default
+six-hour poll may miss a 15-minute ARM. Arming does not trigger an immediate poll.
+
+Check the new USB build ID against release.json after reboot and test the console again.
+A staged image or an OTA_APPLY event alone does not confirm success. Keep production
+promotion manual after bench acceptance. Automatic rollback is inert. If the device still
+polls, sign a corrected newer build at a higher sequence. Otherwise recover by USB.

@@ -85,7 +85,8 @@ fi
 
 # Locate boot_app0.bin under the PlatformIO core (Arduino framework partitions).
 core=${PIO_CORE_DIR:-${PLATFORMIO_CORE_DIR:-$HOME/.platformio}}
-boot_app0="$core/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+boot_app0="${FEMTOK_BOOT_APP0:-$core/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin}"
+if [[ -n ${FEMTOK_BOOT_APP0:-} && ! -f $boot_app0 ]]; then die "missing release boot_app0.bin"; fi
 [[ -f $boot_app0 ]] || boot_app0=$(find "$core" -name boot_app0.bin 2>/dev/null | head -1 || true)
 [[ -n $boot_app0 && -f $boot_app0 ]] || die "boot_app0.bin not found under $core (set PIO_CORE_DIR)"
 

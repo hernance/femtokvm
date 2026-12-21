@@ -42,6 +42,21 @@ try:
             f"not PlatformIO environment {pio_env!r}"
         )
     env.Replace(PROJECT_DATA_DIR=str(data_dir))
+    if pio_env != "native":
+        # Keep local checkout, operator and toolchain paths out of __FILE__.
+        # GCC considers the last matching prefix first.
+        prefixes = [(Path.home(), "home"), (ROOT, "source"),
+                    (env.PioPlatform().get_package_dir("framework-arduinoespressif32"), "arduino")]
+        if project:
+            prefixes.append((Path(project).resolve(), "operator"))
+        for directory, alias in prefixes:
+            if directory and str(directory) != "/":
+                env.Append(CCFLAGS=[f"-ffile-prefix-map={directory}/={alias}/"])
+    if pio_env != "native" and instance_config.get("rescue_disk"):
+        from femtokvm_disk import write_header
+        generated = data_dir.parent / "usb"
+        write_header(generated / "femtokvm_disk.h")
+        env.Append(CPPPATH=[str(generated)])
     defines = []
     for item in cpp_defines(instance):
         key, value = item.split("=", 1)

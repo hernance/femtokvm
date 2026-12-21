@@ -3,18 +3,14 @@
 FemtoKVM instances are assembled on the build host. Package metadata, Kconfig,
 templates and validation tooling are never compiled into the ESP32-S3 firmware.
 
-## Version status
+## Managed projects
 
-This document describes the current **v0.1 monorepo model**. In that model the
-platform, official recipes, and the operator's concrete `instances/` tree live
-in the same repository. That arrangement is intentional for the current branch
-state but is now considered transitional: it is consistent for lab use, yet it
-does not scale to private operator projects or external recipe catalogs.
-
-The proposed replacement is a **v0.2 platform/project split** where the main
-`femtokvm` repository provides the platform and official examples, while each
-operator keeps their own project tree outside this repository. See
-`docs/MIGRATION_v0.2.md`.
+Use `tools/femtokvm new` to create a managed instance. The operator project
+stores the device settings, package configuration, recipe locks and a reference
+to a named network. Its private files supply WiFi and optional OTA credentials.
+See [the catalog](../catalog/README.md) for local builds. The reference
+instances below still use the original monorepo workflow. External catalogs
+remain deferred.
 
 ## Concepts
 
@@ -146,6 +142,14 @@ versus v1.1 deliberately resolve to no LED default until the installation sets
 Heartbeat colors: green = last bypass confirmed (host LED change seen), amber = injected but
 unconfirmed (normal on hosts with no LED report — not a failure), red = never enumerated, blue =
 no run yet.
+
+## Linux rescue kit
+
+See the [operator guide](ALTA_EQUIPOS.md) for preinstallation and temporary
+recovery. New Zero rescue instances enable the FEMTO drive by default.
+Use `--no-usb-kit` to omit it. A missing `rescue_disk` field leaves it disabled
+for older instances. DevKitC uses a separate kit. The drive is compiled into the
+application independently of the private filesystem.
 
 ## Linux target deployment
 

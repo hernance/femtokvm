@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Read the FemtoKVM build id + board MAC from a locally-connected S3 (USB descriptor).
-set -euo pipefail
+set -eu
 sysfs_root=${FEMTOKVM_SYSFS_ROOT:-/sys/bus/usb/devices}
 found=0
 found_espressif=0

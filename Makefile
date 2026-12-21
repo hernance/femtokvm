@@ -109,3 +109,7 @@ bootstrap-target:
 	    "$(HOST):$(BDIR)/"
 	ssh -tt "$(HOST)" "sudo $(BDIR)/femtokvm-target-install --operator $${USER} && rm -rf $(BDIR)"
 	@echo "bootstrap complete — verify with: ssh $(HOST) sudo femtokvm-console-arm status"
+
+.PHONY: test-restore
+test-restore: require-pio
+	tools/test-restore.sh

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Containers have no systemd PID 1. Run the real distro agetty with the drop-in flags.
+set -eu
+unit=${2:-}
+pidfile=/run/test-getty.pid
+case "$1" in
+    daemon-reload) exit 0 ;;
+    is-active) test -s "$pidfile" && kill -0 "$(cat "$pidfile")" ;;
+    start)
+        dropin="/run/systemd/system/$unit.d/femtokvm.conf"
+        grep -q '^TTYReset=no' "$dropin"
+        grep -F "ExecStart=-$(command -v agetty) " "$dropin"
+        grep -q -- '-L 115200 ttyACM99 dumb' "$dropin"
+        agetty -o '-- \u' --noreset --noclear --noissue --nohints -L 115200 ttyACM99 dumb </dev/null >/dev/null 2>&1 &
+        echo "$!" > "$pidfile"
+        sleep 1
+        ;;
+    stop)
+        if test -s "$pidfile"; then
+            kill -HUP "$(cat "$pidfile")"
+            rm -f "$pidfile"
+        fi
+        ;;
+    *) exit 1 ;;
+esac

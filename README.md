@@ -1,13 +1,46 @@
 # FemtoKVM
 
-Minimalist KVM with no Video or Mouse.
+**Screenless boot assistance and Linux LAN rescue with an ESP32-S3.**
 
-**The objective:** keep a remote, headless machine on the network — and recover it without anyone present. Keystroke injection is the mechanism, not the goal.
+The goal is to keep headless machines online and recover connectivity without
+human presence. Unattended recovery remains experimental. The Dell Vostro
+14-5480 bench validated F1 replay on warm reboot and normal poweroff, plus
+manually armed LAN rescue with Linux running. Cold and fast power cycles
+can block F1. Community run reports help calibrate profiles and identify
+machines where a particular intervention cannot work.
 
-**Where it stands:** what works today, on real hardware, is the narrow first case. An ESP32-S3 plugged into a Dell Vostro 14-5480 presses F1 at the BIOS "Press F1" POST prompt on warm reboot and normal poweroff, and records a run report of what it did. It does not work when the laptop starts cold from rest: the BIOS ignores USB-HID keys at that POST stage. The broader objective, unattended recovery, is not yet validated on silicon; it needs hardware with a recovery channel independent of WiFi (serial, BMC, power header), which this no-serial laptop does not have. So the Vostro validates the blind-HID *substrate*, not the full guardian. Details in [Status](#status).
+## Try Linux rescue
 
-Run reports are not exhaust: they are meant as the input to the other half of the design, a community process that calibrates timings, identifies bad candidates, compares BIOS behavior, and turns repeated runs into reusable profiles.
-For the base node and current MVP: no cloud, no proprietary hardware, just an ESP32-S3 and a USB cable.
+This update is an **experimental source distribution**. It includes a terminal
+wizard, a portable Linux kit and an offline host and board inventory. New
+S3 Zero rescue configurations include a read-only FEMTO USB drive. The
+combined USB drive and console still need physical acceptance testing.
+
+From a Git clone on macOS or Linux with Python 3.10+, run these local checks.
+
+```sh
+tools/femtokvm --help
+tools/femtokvm doctor
+tools/femtokvm images
+tools/femtokvm package
+```
+
+An empty image list is expected on first use. The kit goes to
+`dist/femtokvm-rescue.tar.gz`. Packaging works without a board or PlatformIO.
+The full diagnostic also checks Git, SSH and PlatformIO. To keep operator
+records, run `tools/femtokvm init` before your first installation.
+Use `tools/femtokvm new` for guided board setup. Settings default to
+`~/.femtokvm`. Keep this directory and its backups private.
+
+- [Build a local reusable image](catalog/README.md) with PlatformIO.
+- [Install the helpers and open a console](docs/RUNBOOK.md#arming-the-cdc-console-bridge).
+  Linux must be running. A local operator must authorize the temporary console.
+- [Alta y rescate de equipos](docs/ALTA_EQUIPOS.md) and
+  [inventario, préstamos y recuperación](docs/OPERACION.md) cover both paths in Spanish.
+
+In a clean Git clone, `make test-restore` builds a real rescue image and restores
+two synthetic configurations. It requires the pinned build dependencies. It
+does not contact target hosts or write to USB.
 
 ## What it does
 
@@ -162,11 +195,9 @@ workflow. See [`docs/INSTANCE_CONFIG.md`](docs/INSTANCE_CONFIG.md). Package
 metadata and templates do not run on the ESP32-S3; disabled capabilities are
 compiled out, while selected recipes are stored in LittleFS.
 
-Near-term production target: v0.9.0 runs on the Vostro, but its acceptance evidence is pending.
-The next release, 0.9.1, closes it: a clean recorded production release of the USB-HID-only
-**warm/normal** scope, plus the liveness design already in the firmware: a heartbeat pushed to the operator's OWN syslog
-(config-gated, runtime default-off) + a main-loop task-WDT — **not** an always-on HTTP `/health`
-server (that superseded design exists only under the mutually-exclusive WOL capability).
+The Vostro v0.9.0 acceptance report remains pending. The rescue wizard and
+USB kit are separate from that deployment. Optional liveness reporting goes
+to an operator-selected syslog destination and defaults to off.
 
 ## Contributing
 

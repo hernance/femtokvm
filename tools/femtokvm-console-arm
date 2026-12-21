@@ -1,12 +1,11 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
+#!/bin/sh
+# Target shells are dash, bash and BusyBox ash (all provide local).
+# BASH_SOURCE allows the existing bash unit tests to source the functions.
+# shellcheck disable=SC3043,SC3028
+set -eu
 readonly ARM_COMMAND='FEMTOKVM ARM 1'
-# Matches the FemtoKVM-branded USB product string (set by the firmware via USB.productName,
-# e.g. "FemtoKVM <build-id>"). Before the build-id feature this matched the generic
-# "Espressif_ESP32-S3*" base-board product name; keying on "FemtoKVM" is both correct again
-# and more specific (won't grab an unrelated ESP32-S3 plugged into the same host).
-readonly DEVICE_GLOB='/dev/serial/by-id/usb-Espressif_Systems_FemtoKVM*-if01'
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+BACKEND=systemd
 GETTY_UNIT=''
 GETTY_WAS_ACTIVE=false
 GETTY_STOPPED=false
@@ -17,7 +16,7 @@ die() {
 }
 
 require_root() {
-    [[ ${EUID} -eq 0 ]] || die 'must run as root'
+    [ "$(id -u)" = 0 ] || die 'must run as root'
 }
 
 confirm_arm() {
@@ -28,7 +27,7 @@ confirm_arm() {
     # FEMTOKVM_HOMELAB=1 collapses the notice to one line and skips the [y/N] prompt (the
     # persistent equivalent of --yes). Default (unset) keeps the full notice + prompt, so
     # nothing changes for anyone who has not opted in.
-    if [[ ${FEMTOKVM_HOMELAB:-} == 1 ]]; then
+    if [ "${FEMTOKVM_HOMELAB:-}" = 1 ]; then
         printf 'femtokvm-console-arm: homelab mode — arming LAN Rescue for 15 minutes (controlled network assumed).\n' >&2
         return
     fi
@@ -47,12 +46,12 @@ network. If you are unsure about the environment, cancel now and wait until
 you can operate from a controlled network.
 EOF
 
-    if [[ $assume_yes == true ]]; then
+    if [ "$assume_yes" = true ]; then
         printf '\nProceeding because --yes was specified.\n' >&2
         return
     fi
 
-    [[ -r /dev/tty && -w /dev/tty ]] ||
+    [ -r /dev/tty ] && [ -w /dev/tty ] ||
         die 'interactive confirmation requires a controlling terminal; use --yes only after accepting the security notice'
     printf '\nArm LAN Rescue for 15 minutes? [y/N] ' >/dev/tty
     IFS= read -r answer </dev/tty ||
@@ -63,32 +62,105 @@ EOF
     esac
 }
 
+check_host() {
+    local tool
+    for tool in stty readlink timeout head grep awk login; do
+        command -v "$tool" >/dev/null || die "missing $tool"
+    done
+    if [ -d /run/systemd/system ]; then
+        for tool in systemctl agetty install mktemp; do
+            command -v "$tool" >/dev/null || die "missing $tool"
+        done
+        BACKEND=systemd
+    elif [ -f /etc/alpine-release ] && busybox --list | grep -qx getty; then
+        BACKEND=busybox
+    else
+        die 'need a booted systemd host with agetty or Alpine with BusyBox getty'
+    fi
+}
+
 find_device() {
-    if [[ -n ${FEMTOKVM_TTY:-} ]]; then
-        [[ -e ${FEMTOKVM_TTY} ]] || die "device not found: ${FEMTOKVM_TTY}"
-        printf '%s\n' "${FEMTOKVM_TTY}"
+    local node parent found=''
+    if [ -n "${FEMTOKVM_TTY:-}" ]; then
+        [ -c "$FEMTOKVM_TTY" ] || die "device not found: $FEMTOKVM_TTY"
+        printf '%s\n' "$FEMTOKVM_TTY"
         return
     fi
+    # USB descriptors work with mdev too. MSC changes the CDC interface number.
+    for node in "${FEMTOKVM_TTY_SYSFS:-/sys/class/tty}"/ttyACM*; do
+        parent="$node/device/.."
+        [ -r "$parent/product" ] && [ -r "$parent/idVendor" ] || continue
+        [ "$(cat "$parent/idVendor")" = 303a ] || continue
+        case $(cat "$parent/product") in
+            "FemtoKVM "*) ;;
+            *) continue ;;
+        esac
+        [ -z "$found" ] || die 'multiple boards. Set FEMTOKVM_TTY to one CDC port'
+        found="/dev/${node##*/}"
+    done
+    [ -c "$found" ] || die 'no FemtoKVM CDC device. Check USB and cdc_acm, or set FEMTOKVM_TTY'
+    printf '%s\n' "$found"
+}
 
-    local matches=()
-    shopt -s nullglob
-    # shellcheck disable=SC2206 # Intentional expansion of the fixed by-id glob.
-    matches=(${DEVICE_GLOB})
-    shopt -u nullglob
-    [[ ${#matches[@]} -eq 1 ]] ||
-        die "expected one FemtoKVM CDC device, found ${#matches[@]}; set FEMTOKVM_TTY"
-    printf '%s\n' "${matches[0]}"
+# Alpine: one getty, no edits to inittab. Track kernel start time as well as PID.
+busybox_getty() {
+    local action=$1 tty=$2 state pid born
+    state="/run/femtokvm-$tty.pid"
+    case "$action" in
+        is-active)
+            [ -r "$state" ] && read -r pid born <"$state" || return 1
+            [ -n "$born" ] && [ "$(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null)" = "$born" ]
+            ;;
+        start)
+            busybox getty -L -i -t 900 115200 "$tty" dumb </dev/null >/dev/null 2>&1 &
+            pid=$!
+            sleep 1
+            born=$(awk '{print $22}' "/proc/$pid/stat") || return 1
+            printf '%s %s\n' "$pid" "$born" >"$state"
+            ;;
+        stop)
+            if busybox_getty is-active "$2"; then
+                read -r pid born <"$state"
+                kill -HUP "$pid" || return 1
+                sleep 1
+                if busybox_getty is-active "$2"; then
+                    die "getty still active on $tty"
+                fi
+            fi
+            rm -f "$state"
+            ;;
+    esac
+}
+
+getty_control() {
+    if [ "$BACKEND" = busybox ]; then
+        busybox_getty "$@"
+    elif [ "$1" = is-active ]; then
+        systemctl is-active --quiet "$2"
+    else
+        systemctl "$1" "$2"
+    fi
 }
 
 getty_unit() {
     local device=$1
     local resolved
-    resolved=$(readlink -f "$device")
-    printf 'serial-getty@%s.service\n' "${resolved##*/}"
+    case "$device" in
+        /dev/ttyACM*) resolved=$device ;;
+        *) resolved=$(readlink -f "$device") ;;
+    esac
+    printf '%s\n' "${resolved##*/}" | grep -Eq '^ttyACM[0-9]+$' || die 'expected ttyACM device'
+    if [ "$BACKEND" = busybox ]; then
+        printf '%s\n' "${resolved##*/}"
+    else
+        printf 'serial-getty@%s.service\n' "${resolved##*/}"
+    fi
 }
 
 ensure_getty_config() {
-    local unit=$1 tty dropin_dir tmp
+    [ "$BACKEND" = systemd ] || return 0
+    local unit=$1 tty dropin_dir tmp agetty
+    agetty=$(command -v agetty)
     tty=${unit#serial-getty@}
     tty=${tty%.service}
     dropin_dir="${FEMTOKVM_SYSTEMD_ROOT:-/etc/systemd/system}/${unit}.d"
@@ -96,7 +168,7 @@ ensure_getty_config() {
     printf '%s\n' \
         '[Service]' \
         'ExecStart=' \
-        "ExecStart=-/sbin/agetty -o '-- \\\\u' --noreset --noclear --noissue --nohints -L 115200 ${tty} dumb" \
+        "ExecStart=-${agetty} -o '-- \\\\u' --noreset --noclear --noissue --nohints -L 115200 ${tty} dumb" \
         'TTYReset=no' >"$tmp"
     install -d -o root -g root -m 0755 "$dropin_dir"
     install -o root -g root -m 0644 "$tmp" "${dropin_dir}/femtokvm.conf"
@@ -107,8 +179,8 @@ ensure_getty_config() {
 restore_getty_on_error() {
     local rc=$?
     trap - EXIT
-    if [[ $rc -ne 0 && $GETTY_STOPPED == true && $GETTY_WAS_ACTIVE == true ]]; then
-        systemctl start "$GETTY_UNIT" ||
+    if [ "$rc" -ne 0 ] && [ "$GETTY_STOPPED" = true ] && [ "$GETTY_WAS_ACTIVE" = true ]; then
+        getty_control start "$GETTY_UNIT" ||
             printf 'femtokvm-console-arm: failed to restore %s after ARM error\n' \
                 "$GETTY_UNIT" >&2
     fi
@@ -125,9 +197,9 @@ exchange_arm_command() {
     # COMMAND_TOO_LONG. Flush the firmware's partial line with a lone newline and drain any reply
     # before sending the real ARM, so it always parses from a clean state.
     printf '\n' >&3
-    while IFS= read -r -t 1 _ <&3; do :; done
+    { timeout 1 cat <&3 >/dev/null || :; } 2>/dev/null
     printf '%s\n' "$ARM_COMMAND" >&3
-    if ! IFS= read -r -t 12 reply <&3; then
+    if ! reply=$(timeout 12 head -n 1 <&3) || [ -z "$reply" ]; then
         exec 3>&-
         die 'no reply from firmware on the CDC (a rescue session may be active -- run "disarm" first; otherwise the device is busy or the USB is stuck)'
     fi
@@ -142,7 +214,7 @@ arm() {
     ensure_getty_config "$unit"
 
     GETTY_UNIT=$unit
-    if systemctl is-active --quiet "$unit"; then
+    if getty_control is-active "$unit"; then
         GETTY_WAS_ACTIVE=true
     else
         GETTY_WAS_ACTIVE=false
@@ -151,35 +223,39 @@ arm() {
     # Mark first: if systemd stops the unit but reports a timeout/error, restoring an already-active
     # unit is harmless and safer than leaving the console down.
     GETTY_STOPPED=true
-    systemctl stop "$unit"
+    getty_control stop "$unit"
     exchange_arm_command "$device"
-    if [[ $reply =~ ^FEMTOKVM\ ERROR\ (.*)$ ]]; then
-        case ${BASH_REMATCH[1]} in
+    if [ "${reply#FEMTOKVM ERROR }" != "$reply" ]; then
+        case ${reply#FEMTOKVM ERROR } in
             NO_PSK) die 'device rejected ARM (NO_PSK) -- unexpected: the rescue PSK is generated per-arm; check firmware build' ;;
             WIFI_DOWN) die 'device could not join WiFi within the arm window; check the network and retry' ;;
             TLS_START) die 'device is still tearing down a previous session; retry in a few seconds' ;;
             SESSION_ACTIVE) die 'a rescue session is already active; run disarm or wait for it to end' ;;
             COMMAND_TOO_LONG) die 'internal protocol error (command framing)' ;;
-            *) die "firmware error: ${BASH_REMATCH[1]}" ;;
+            *) die "firmware error: $reply" ;;
         esac
     fi
-    if [[ ! $reply =~ ^FEMTOKVM\ OK\ ARMED\ SAS=([a-hj-np-z2-9]{4}-[a-hj-np-z2-9]{4}-[a-hj-np-z2-9]{4})\ IP=([^[:space:]]+)\ PORT=([0-9]+)\ BOOTSTRAP=([^[:space:]]*)\ EXPIRES=([0-9]+)$ ]]; then
+    if ! printf '%s\n' "$reply" | grep -Eq '^FEMTOKVM OK ARMED SAS=[a-hj-np-z2-9]{4}-[a-hj-np-z2-9]{4}-[a-hj-np-z2-9]{4} IP=[^ ]+ PORT=[0-9]+ BOOTSTRAP=[^ ]* EXPIRES=[0-9]+$'; then
         die "unexpected firmware response: $reply"
     fi
-    local sas=${BASH_REMATCH[1]}
-    local address=${BASH_REMATCH[2]}
-    local port=${BASH_REMATCH[3]}
-    local bootstrap=${BASH_REMATCH[4]}
-    local expires=${BASH_REMATCH[5]}
+    local sas address port bootstrap expires
+    read -r _ _ _ sas address port bootstrap expires <<EOF
+$reply
+EOF
+    sas=${sas#SAS=}
+    address=${address#IP=}
+    port=${port#PORT=}
+    bootstrap=${bootstrap#BOOTSTRAP=}
+    expires=${expires#EXPIRES=}
 
-    systemctl start "$unit"
-    systemctl is-active --quiet "$unit" || die "failed to start $unit"
+    getty_control start "$unit"
+    getty_control is-active "$unit" || die "failed to start $unit"
     GETTY_STOPPED=false
     trap - EXIT
     printf 'armed: %s via %s\n' "$unit" "$device"
     printf 'endpoint: %s:%s (expires in %ss)\n' "$address" "$port" "$expires"
     printf 'session code: %s\n' "$sas"
-    if [[ -n $bootstrap ]]; then
+    if [ -n "$bootstrap" ]; then
         printf 'bootstrap: curl -fsSL %s | sh\n' "$bootstrap"
     fi
 }
@@ -188,7 +264,7 @@ disarm() {
     local device unit
     device=$(find_device)
     unit=$(getty_unit "$device")
-    systemctl stop "$unit"
+    getty_control stop "$unit"
     sleep 6
     printf 'disarmed: %s stopped\n' "$unit"
 }
@@ -197,31 +273,40 @@ status() {
     local device unit state
     device=$(find_device)
     unit=$(getty_unit "$device")
-    state=$(systemctl is-active "$unit" 2>/dev/null || true)
+    if getty_control is-active "$unit" >/dev/null 2>&1; then
+        state=active
+    else
+        state=inactive
+    fi
     printf '%s: %s (%s)\n' "$unit" "${state:-unknown}" "$device"
 }
 
 usage() {
     printf 'usage: %s arm [--yes]\n' "${0##*/}" >&2
-    printf '       %s {disarm|status}\n' "${0##*/}" >&2
+    printf '       %s {check|disarm|status}\n' "${0##*/}" >&2
     printf '\nenv:\n' >&2
     printf '  FEMTOKVM_HOMELAB=1  skip the hostile-network notice + [y/N] prompt\n' >&2
     printf '                      (controlled single-user network; persistent equivalent of --yes)\n' >&2
     exit 2
 }
 
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+if [ "${BASH_SOURCE:-$0}" = "$0" ]; then
+    check_host
+    if [ "${1:-}" = check ]; then
+        echo "Linux rescue prerequisites available ($BACKEND)"
+        exit 0
+    fi
     require_root
     case ${1:-} in
         arm)
             case ${2:-} in
                 '') arm false ;;
-                --yes) [[ $# -eq 2 ]] || usage; arm true ;;
+                --yes) [ "$#" -eq 2 ] || usage; arm true ;;
                 *) usage ;;
             esac
             ;;
-        disarm) [[ $# -eq 1 ]] || usage; disarm ;;
-        status) [[ $# -eq 1 ]] || usage; status ;;
+        disarm) [ "$#" -eq 1 ] || usage; disarm ;;
+        status) [ "$#" -eq 1 ] || usage; status ;;
         *) usage ;;
     esac
 fi

@@ -125,12 +125,11 @@ gap is a documented limitation; the only path to it is matrix-level injection (F
 > was never actually flashed (stale-firmware trap); warm/normal is exactly what works, cold/fast is
 > what's blocked. Do not chase cold-from-rest as an immediate validation target.
 
-**Immediate:** v0.9.0 runs on the Vostro, but its acceptance evidence is pending. Cut 0.9.1 as a
-clean recorded production release of the USB-HID-only **warm/normal** scope. Acceptance is on warm reboot / normal poweroff
-(record cold/fast as a known fail, do NOT read it as "cold works"). Liveness: use the
-**liveness-beat to the operator's own syslog + task-WDT** design (already in the firmware)
-— do NOT implement the superseded `/health` HTTP endpoint (that design exists only under the WOL
-capability).
+**Current focus:** The Vostro v0.9.0 acceptance report and physical acceptance
+of the experimental Zero rescue drive are separate. Use `docs/OPERACION.md` for
+managed projects and `catalog/README.md` for local firmware builds. Keep the
+existing opt-in liveness beat and task watchdog. Do not add a general HTTP
+health endpoint.
 
 **OTA:** validated hands-off on silicon; the operator's bar — "if a firmware fails, push a new one
 over the air and it runs" — is met. Bootloader auto-rollback is **INERT** with the Arduino Update

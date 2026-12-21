@@ -1,0 +1,25 @@
+#!/bin/sh
+# Offline, idempotent Linux host install. No service activation or board needed.
+set -eu
+cd "$(dirname "$0")"
+arm=femtokvm-console-arm
+build=femtokvm-build-id
+# FAT12 on the S3 uses only short names. Linux usually mounts them lowercase.
+if [ ! -f "$arm" ]; then
+    arm=arm
+    build=buildid
+    if [ -f ARM ]; then arm=ARM; build=BUILDID; fi
+fi
+test -s "$arm" && test -s "$build" || {
+    echo "Copy the full Linux rescue kit together" >&2
+    exit 1
+}
+sh "./$arm" check
+if [ "${1:-}" = --check ]; then exit 0; fi
+[ "$#" -eq 0 ] || { echo "usage: sh $0 [--check]" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "Run as root (sudo, doas or su)" >&2; exit 1; }
+command -v install >/dev/null || { echo "Missing install" >&2; exit 1; }
+install -D -m 0755 -o root -g root "$arm" /usr/local/sbin/femtokvm-console-arm
+install -D -m 0755 -o root -g root "$build" /usr/local/bin/femtokvm-build-id
+echo "Installed. Connect the S3 and run femtokvm-build-id and femtokvm-console-arm status as root."
+echo "To open the 15 minute console on a controlled LAN run femtokvm-console-arm arm as root."
